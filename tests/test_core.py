@@ -18,6 +18,9 @@ except ImportError:   # بيئة بلا aiogram: نستخدم بديلاً بس�
         def button(self, **kw):
             pass
 
+        def adjust(self, *a):
+            pass
+
         def as_markup(self):
             return None
     sys.modules["aiogram.utils.keyboard"].InlineKeyboardBuilder = _KB
