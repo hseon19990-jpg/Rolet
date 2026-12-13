@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS mandatory_channels(
 CREATE TABLE IF NOT EXISTS channels(
  chat_id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, username TEXT,
  active INTEGER DEFAULT 1, added_at INTEGER);
+CREATE TABLE IF NOT EXISTS channel_admins(
+ chat_id INTEGER, user_id INTEGER, added_at INTEGER, PRIMARY KEY(chat_id, user_id));
 CREATE TABLE IF NOT EXISTS invite_links(
  code TEXT PRIMARY KEY, owner_id INTEGER, channel_id INTEGER, title TEXT, price REAL, threshold INTEGER,
  is_default INTEGER DEFAULT 0, active INTEGER DEFAULT 1, notified90 INTEGER DEFAULT 0,
@@ -94,6 +96,9 @@ class DB:
                 self.conn.execute(stmt)
             except sqlite3.OperationalError:
                 pass
+        # ترحيل القنوات المسجّلة سابقاً إلى جدول المشرفين
+        self.conn.execute("INSERT OR IGNORE INTO channel_admins(chat_id,user_id,added_at) "
+                          "SELECT chat_id,owner_id,added_at FROM channels WHERE owner_id IS NOT NULL")
         self.cache = dict(DEFAULTS)
         for r in self.conn.execute("SELECT key,value FROM settings"):
             self.cache[r["key"]] = r["value"]

@@ -12,7 +12,7 @@ from i18n import t
 from handlers_user import fails_screen
 from services import (KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
                       promo_markup, promo_text, restore_entry, return_markup)
-from ui import channel_url, home_kb, resolve_channel, resolve_channel_loose, show
+from ui import channel_url, home_kb, is_channel_admin, resolve_channel, resolve_channel_loose, show
 
 router = Router()
 NOT_CMD = ~F.text.startswith("/")
@@ -154,7 +154,8 @@ async def advance(target, state: FSMContext):
         return await target.answer("🙋 كيف يدخل المتسابقون؟", reply_markup=kb.as_markup())
     if "channel" not in d:
         await state.set_state(New.channel)
-        rows = await ctx.db.all("SELECT chat_id,title FROM channels WHERE owner_id=? AND active=1", target.chat.id)
+        rows = await ctx.db.all("SELECT c.chat_id,c.title FROM channels c JOIN channel_admins a ON a.chat_id=c.chat_id "
+                                "WHERE a.user_id=? AND c.active=1", target.chat.id)
         kb = InlineKeyboardBuilder()
         for r in rows:
             kb.button(text=f"📺 {r['title']}", callback_data=f"pch:{r['chat_id']}")
@@ -282,9 +283,8 @@ async def cb_mode(cb: CallbackQuery, state: FSMContext):
 async def cb_channel(cb: CallbackQuery, state: FSMContext):
     cid = int(cb.data[4:])
     if cid:
-        ch = await ctx.db.one("SELECT * FROM channels WHERE chat_id=? AND owner_id=?", cid, cb.from_user.id)
-        if not ch:
-            return await cb.answer("—", show_alert=True)
+        if not await is_channel_admin(cb.bot, cid, cb.from_user.id):
+            return await cb.answer("❌ لازم تكون مشرفاً في هذي القناة.", show_alert=True)
     await state.update_data(channel=cid or None)
     await cb.answer()
     await advance(cb.message, state)
@@ -593,6 +593,9 @@ async def publish(cb, state, bot):
         return await cb.message.answer("❌ لازم تختار قناة للنشر.")
     if not await _bot_is_admin(bot, d["channel"]):
         return await cb.message.answer("❌ البوت ليس مشرفاً في قناة النشر. اجعله مشرفاً فيها ثم انشر مرة ثانية.")
+    # يُعاد التحقق وقت النشر: قد يكون المستخدم أُزيل من الإشراف
+    if not await is_channel_admin(bot, d["channel"], uid):
+        return await cb.message.answer("❌ لازم تكون مشرفاً في قناة النشر.")
     eid = await db.insert(
         "INSERT INTO events(owner_id,kind,title,prize,winners,channel_id,created_at,end_at,need_premium,"
         "comment_chat,comment_text,need_bot_url,invite_bonus,promo_text,min_members,max_channels,comment_url,vote_url,draw_mode,approve_mode,vote_goal,join_goal,verify,custom_desc) "
@@ -974,7 +977,8 @@ async def ev_cancel(cb: CallbackQuery):
 @router.callback_query(F.data == "m:channels")
 async def m_channels(cb: CallbackQuery):
     lang = await lang_of(cb.from_user.id)
-    rows = await ctx.db.all("SELECT chat_id,title,active FROM channels WHERE owner_id=?", cb.from_user.id)
+    rows = await ctx.db.all("SELECT c.chat_id,c.title,c.active FROM channels c JOIN channel_admins a ON a.chat_id=c.chat_id "
+                            "WHERE a.user_id=?", cb.from_user.id)
     kb = InlineKeyboardBuilder()
     for r in rows:
         kb.button(text=f"🗑 {r['title']} {'' if r['active'] else '(غير نشطة)'}", callback_data=f"chdel:{r['chat_id']}")
@@ -996,14 +1000,13 @@ async def ch_add(cb: CallbackQuery, state: FSMContext):
 
 
 async def register_channel(uid, chat):
-    """يسجّل القناة للمالك. يرجع None عند النجاح أو رسالة خطأ."""
+    """يربط القناة بأي مشرف فيها (التحقق من الإشراف يتم قبلها). يرجع None."""
     db = ctx.db
-    row = await db.one("SELECT owner_id FROM channels WHERE chat_id=?", chat.id)
-    if row and row["owner_id"] != uid:
-        return "⚠️ هذي القناة مسجلة بحساب آخر. تواصل مع المالك إذا هي قناتك."
+    # owner_id يبقى أول من سجّل القناة (لتنبيهات البوت)، والصلاحية من channel_admins
     await db.run("INSERT INTO channels(chat_id,owner_id,title,username,active,added_at) VALUES(?,?,?,?,1,?) "
                  "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, username=excluded.username, active=1",
                  chat.id, uid, chat.title, chat.username, now())
+    await db.run("INSERT OR IGNORE INTO channel_admins(chat_id,user_id,added_at) VALUES(?,?,?)", chat.id, uid, now())
     await ensure_channel_link(db, uid, chat.id, chat.title)
 
 
@@ -1023,7 +1026,17 @@ async def ch_add_msg(m: Message, state: FSMContext, bot: Bot):
 
 @router.callback_query(F.data.startswith("chdel:"))
 async def ch_del(cb: CallbackQuery):
-    await ctx.db.run("DELETE FROM channels WHERE chat_id=? AND owner_id=?", int(cb.data[6:]), cb.from_user.id)
+    cid, uid = int(cb.data[6:]), cb.from_user.id
+
+    def fn(c):
+        if not c.execute("DELETE FROM channel_admins WHERE chat_id=? AND user_id=?", (cid, uid)).rowcount:
+            return
+        other = c.execute("SELECT user_id FROM channel_admins WHERE chat_id=? ORDER BY added_at LIMIT 1", (cid,)).fetchone()
+        if not other:
+            c.execute("DELETE FROM channels WHERE chat_id=?", (cid,))
+        else:
+            c.execute("UPDATE channels SET owner_id=? WHERE chat_id=? AND owner_id=?", (other[0], cid, uid))
+    await ctx.db.tx(fn)
     await cb.answer("🗑 تم الحذف")
     await m_channels(cb)
 

@@ -70,6 +70,14 @@ async def resolve_channel(m, bot, need_user_admin=True):
     return chat, None
 
 
+async def is_channel_admin(bot, chat_id, user_id):
+    try:
+        m = await bot.get_chat_member(chat_id, user_id)
+    except Exception:
+        return False
+    return m.status in ("administrator", "creator")
+
+
 async def channel_url(bot, chat):
     if getattr(chat, "username", None):
         return f"https://t.me/{chat.username}"
