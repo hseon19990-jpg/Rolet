@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS votes(
 CREATE INDEX IF NOT EXISTS ix_votes_cand ON votes(candidate_id, created_at);
 CREATE TABLE IF NOT EXISTS winners(
  event_id INTEGER, user_id INTEGER, place INTEGER, PRIMARY KEY(event_id, user_id));
+CREATE TABLE IF NOT EXISTS replaced_winners(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
+CREATE TABLE IF NOT EXISTS blocked(owner_id INTEGER, user_id INTEGER, PRIMARY KEY(owner_id, user_id));
+CREATE TABLE IF NOT EXISTS scheduled(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, publish_at INTEGER, data TEXT);
 CREATE TABLE IF NOT EXISTS comment_hits(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
 CREATE TABLE IF NOT EXISTS confirms(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
 CREATE TABLE IF NOT EXISTS vote_confirms(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));

@@ -11,10 +11,14 @@ import config
 import ctx
 import handlers_admin
 import handlers_events
+import handlers_extra
+import handlers_quick
 import handlers_user
+import handlers_userbot
+import userbot
 from db import DB
 from middleware import GateMiddleware
-from services import confirm_strat, entry_watcher, scheduler, sync_commands
+from services import comment_watcher, confirm_strat, entry_watcher, scheduler, sync_commands
 
 
 async def start_web(bot):
@@ -59,12 +63,18 @@ async def main():
     dp.callback_query.outer_middleware(GateMiddleware())
     # الترتيب مهم: الأوامر (المشرف ثم العامة) قبل خطوات المعالج
     dp.include_router(handlers_admin.router)
+    dp.include_router(handlers_userbot.router)
     dp.include_router(handlers_user.router)
     dp.include_router(handlers_events.router)
+    dp.include_router(handlers_quick.router)
+    dp.include_router(handlers_extra.router)
+    await userbot.start()
     await sync_commands(bot)
     web_runner = await start_web(bot)  # noqa: F841
     task = asyncio.create_task(scheduler(bot, ctx.db))  # noqa: F841
     watcher = asyncio.create_task(entry_watcher(bot, ctx.db))  # noqa: F841
+    comments = asyncio.create_task(comment_watcher(bot, ctx.db))  # noqa: F841
+    planned = asyncio.create_task(handlers_extra.schedule_watcher(bot, ctx.db))  # noqa: F841
     await bot.delete_webhook(drop_pending_updates=False)
     logging.info("Bot @%s started, DB=%s", ctx.bot_username, config.DB_PATH)
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

@@ -12,11 +12,12 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import ctx
+import userbot
 from config import OWNER_IDS
 from i18n import t
 from services import (KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
                       now, owner_links, refresh_post, schedule_refresh, owner_quality, record_referral, finish_event, check_join_goal, resolve_source, retention_sample, safe_send,
-                      top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
+                      on_left_chat, winner_link, top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
 from ui import gate_screen, home_kb, menu_kb, show
 
 router = Router()
@@ -336,12 +337,12 @@ async def show_event(target, lang, ev_id):
         ws = await db.all("SELECT u.user_id,u.first_name,u.username FROM winners w JOIN users u ON u.user_id=w.user_id "
                           "WHERE w.event_id=? ORDER BY w.place", ev_id)
         if ws:
-            text += "\n\n🏆 الفائزون:\n" + "\n".join(f"{i}. {mention(w)}" for i, w in enumerate(ws, 1))
+            text += "\n\n🏆 الفائزون:\n" + "\n".join(f"{i}. {winner_link(w)}" for i, w in enumerate(ws, 1))
     if ev["status"] != "active":
         text += "\n\n" + t(lang, "ev_ended")
     kb.button(text="🚩", callback_data=f"rep:{ev_id}")
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     await target.answer(text, reply_markup=kb.as_markup())
 
 
@@ -353,7 +354,7 @@ async def show_candidate(target, lang, ev_id, cand_id):
     kb = InlineKeyboardBuilder()
     kb.button(text=f"🗳 {c['name']}", callback_data=f"vote:{ev_id}:{cand_id}")
     kb.button(text="📋", callback_data=f"ev:{ev_id}")
-    kb.adjust(1)
+    kb.adjust(2)
     await target.answer(f"🏆 <b>{esc(c['name'])}</b>\n🗳 {c['votes']}", reply_markup=kb.as_markup())
 
 
@@ -379,15 +380,15 @@ async def fails_screen(cb, ev, fails, retry_cb):
         elif code == "premium":
             lines.append(t(lang, "f_premium"))
             if ctx.is_admin(cb.from_user.id):
-                kb.button(text="👑 اعتماد يدوي (بريميوم)", callback_data=f"aprv:{ev['id']}:premium")
+                kb.button(text="👑 اعتماد بريميوم", callback_data=f"aprv:{ev['id']}:premium")
         elif code == "comment":
             lines.append(t(lang, "f_comment"))
             if ev["comment_url"]:
                 kb.button(text="💬 علق هنا", url=ev["comment_url"])
-            if ev["comment_text"] == "confirm" or not ev["comment_chat"]:
+            if (ev["comment_text"] == "confirm" or not ev["comment_chat"]) and await userbot.commenters(ev) is None:
                 kb.button(text="✅ علّقت", callback_data=f"cconf:{ev['id']}")
             if ctx.is_admin(cb.from_user.id):
-                kb.button(text="👑 اعتماد يدوي (تعليق)", callback_data=f"aprv:{ev['id']}:comment")
+                kb.button(text="👑 اعتماد تعليق", callback_data=f"aprv:{ev['id']}:comment")
         elif code == "botconfirm":
             lines.append(t(lang, "f_bot"))
             kb.button(text="🤖", url=data)
@@ -400,10 +401,12 @@ async def fails_screen(cb, ev, fails, retry_cb):
             lines.append(t(lang, "f_username"))
         elif code == "photo":
             lines.append(t(lang, "f_photo"))
+        elif code == "blocked":
+            lines.append("🚫 منظّم هذه الفعالية منعك من المشاركة.")
         elif code == "banned":
             lines.append(t(lang, "banned"))
     kb.button(text=t(lang, "btn_retry"), callback_data=retry_cb)
-    kb.adjust(1)
+    kb.adjust(2)
     await cb.message.answer("\n".join(lines), reply_markup=kb.as_markup())
     if any(code == "captcha" for code, _ in fails):
         await send_event_captcha(cb.message, cb.from_user.id, lang, ev["id"], retry_cb)
@@ -518,7 +521,7 @@ async def show_share(target, uid, ev_id):
     kb.button(text="📤 شارك رابطك", url="https://t.me/share/url?url=" + quote(link))
     if not joined:
         kb.button(text="✅ انضم للفعالية", callback_data=f"join:{ev_id}")
-    kb.adjust(1)
+    kb.adjust(2)
     await target.answer(
         f"🎟 <b>رابطك الخاص بفعالية «{esc(ev['title'])}»</b>\n\n🔗 {link}\n\n"
         f"كل صديق يدخل من رابطك ويشارك = فرصة إضافية لك (حتى {ev['invite_bonus']}).\n"
@@ -640,7 +643,7 @@ async def finish_candidate(bot, msg, u, ev, lang, name, cb):
     kb = InlineKeyboardBuilder()
     kb.button(text="📊 ترتيبي", callback_data=f"myrank:{ev_id}")
     kb.button(text="📤 شارك رابطي", url="https://t.me/share/url?url=" + quote(link))
-    kb.adjust(1)
+    kb.adjust(2)
     await msg.answer(t(lang, "cand_ok", link=link), reply_markup=kb.as_markup())
     await refresh_post(bot, db, ev_id, force=True)
     if cb:
@@ -719,7 +722,7 @@ async def m_dir(cb: CallbackQuery):
     kb.button(text="🔥 الأكثر جلباً للأعضاء", callback_data="dir:top:all")
     kb.button(text="🥇 أفضل المنظّمين", callback_data="dir:lead")
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, "🌟 <b>الأقسام</b>", kb.as_markup())
     await cb.answer()
 
@@ -738,7 +741,7 @@ async def dir_kind(cb: CallbackQuery):
     kb = InlineKeyboardBuilder()
     channel_buttons(kb, rows)
     kb.button(text="⬅️", callback_data="m:dir")
-    kb.adjust(1)
+    kb.adjust(2)
     title = {"votes": "🏆 قنوات المسابقات النشطة", "roulette": "🎡 قنوات الروليت النشطة",
              "chroulette": "🌐 قنوات رولت القنوات النشطة"}[kind]
     await show(cb, title + ("" if rows else "\n\nلا توجد قنوات الآن."), kb.as_markup())
@@ -795,7 +798,7 @@ async def dir_channel(cb: CallbackQuery):
     if ch["username"]:
         kb.button(text="↗️ فتح القناة", url=f"https://t.me/{ch['username']}")
     kb.button(text="⬅️", callback_data="m:dir")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, txt, kb.as_markup())
     await cb.answer()
 
@@ -820,7 +823,7 @@ async def m_links(cb: CallbackQuery):
     kb = InlineKeyboardBuilder()
     kb.button(text="💸 السحب", callback_data="m:wd")
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, "\n".join(lines), kb.as_markup())
     await cb.answer()
 
@@ -867,6 +870,17 @@ async def on_my_chat_member(ev: ChatMemberUpdated):
             await ctx.db.run("UPDATE channels SET active=0 WHERE chat_id=?", ev.chat.id)
         elif st == "administrator":
             await ctx.db.run("UPDATE channels SET active=1 WHERE chat_id=?", ev.chat.id)
+
+
+def _inside(member):
+    return member.status in ("member", "administrator", "creator") or \
+        (member.status == "restricted" and bool(getattr(member, "is_member", False)))
+
+
+@router.chat_member()
+async def on_chat_member(upd: ChatMemberUpdated, bot: Bot):
+    if _inside(upd.old_chat_member) and not _inside(upd.new_chat_member):
+        await on_left_chat(bot, ctx.db, upd.chat.id, upd.new_chat_member.user.id)
 
 
 @router.message(F.chat.type.in_({"group", "supergroup"}), F.text)
@@ -932,7 +946,7 @@ async def m_share(cb: CallbackQuery):
     kb = InlineKeyboardBuilder()
     kb.button(text="📤 شارك الآن", url="https://t.me/share/url?url=" + quote(link) + "&text=" + quote(promo))
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, f"📣 <b>انشر البوت</b>\nكل من يفعّل البوت عبر رابطك يُحتسب لك.\n\n{promo}\n{link}", kb.as_markup())
     await cb.answer()
 
@@ -945,7 +959,7 @@ async def dir_live(cb: CallbackQuery):
     for r in rows:
         kb.button(text=f"{'⭐ ' if r['featured'] else ''}{KIND_ICON.get(r['kind'], '')} {r['title']}", callback_data=f"ev:{r['id']}")
     kb.button(text="⬅️", callback_data="m:dir")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, "🔴 <b>الفعاليات الجارية الآن</b>" + ("" if rows else "\n\nلا توجد فعاليات حالياً."), kb.as_markup())
     await cb.answer()
 

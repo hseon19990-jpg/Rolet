@@ -27,7 +27,7 @@ async def gate_screen(target, lang, missing):
         if ch.get("url"):
             kb.button(text=f"📢 {ch.get('title') or ''}", url=ch["url"])
     kb.button(text=t(lang, "btn_retry"), callback_data="gate:check")
-    kb.adjust(1)
+    kb.adjust(2)
     await target.answer(t(lang, "gate"), reply_markup=kb.as_markup())
 
 

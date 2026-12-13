@@ -10,7 +10,8 @@ import time
 from html import escape as esc
 
 import ctx
-from config import OWNER_IDS
+import userbot
+from config import COMMENT_EVERY, OWNER_IDS
 
 log = logging.getLogger("bot")
 
@@ -320,6 +321,9 @@ async def check_user(bot, db, ev, user_id):
         return is_adm and await db.val(
             "SELECT 1 FROM admin_overrides WHERE event_id=? AND user_id=? AND code=?", ev["id"], user_id, code)
 
+    if await db.val("SELECT 1 FROM blocked WHERE owner_id=? AND user_id=?", ev["owner_id"], user_id):
+        return [("blocked", None)]
+
     fails = []
     # التحقق (كابتشا) اختياري لكل فعالية: يقرره منظّمها (events.verify). إن طُلب فهو على الجميع بمن فيهم المشرفون
     if ev.get("verify", 1) and not u["verified"]:
@@ -329,10 +333,13 @@ async def check_user(bot, db, ev, user_id):
             fails.append(("channel", ch))
     if ev["need_premium"] and not u["is_premium"] and not await approved("premium"):
         fails.append(("premium", None))
-    if (ev["comment_chat"] or ev["comment_url"]) and not await db.val(
-            "SELECT 1 FROM comment_hits WHERE event_id=? AND user_id=?", ev["id"], user_id) \
-            and not await approved("comment"):
-        fails.append(("comment", ev["comment_url"]))
+    if (ev["comment_chat"] or ev["comment_url"]) and not await approved("comment"):
+        seen = await userbot.has_commented(ev, user_id)   # None = تعذر الفحص بحساب المالك
+        if seen:
+            await db.run("INSERT OR IGNORE INTO comment_hits(event_id,user_id) VALUES(?,?)", ev["id"], user_id)
+        elif seen is False or not await db.val(
+                "SELECT 1 FROM comment_hits WHERE event_id=? AND user_id=?", ev["id"], user_id):
+            fails.append(("comment", ev["comment_url"]))
     if ev["need_bot_url"] and not await db.val(
             "SELECT 1 FROM confirms WHERE event_id=? AND user_id=?", ev["id"], user_id):
         fails.append(("botconfirm", ev["need_bot_url"]))
@@ -435,8 +442,8 @@ def post_markup(ev):
         kb.button(text="🚪 انسحب", callback_data=f"chl:{ev['id']}")
         if ev["invite_bonus"]:
             kb.button(text="📤 شارك", callback_data=f"chs:{ev['id']}")
-        kb.button(text="👑 للمسؤول: اسحب فائز", callback_data=f"chwin:{ev['id']}")
-        kb.adjust(2, 1, 1) if ev["invite_bonus"] else kb.adjust(2, 1)
+        kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}")
+        kb.adjust(2)
         return kb.as_markup()
     if ev["kind"] != "votes":
         kb.button(text="🎡 شارك الآن", url=link)
@@ -444,8 +451,8 @@ def post_markup(ev):
         kb.button(text="🙋 سجّل كمتسابق", url=link)
         kb.button(text="🗳 صوّت", url=link)
         kb.button(text="📊 الترتيب", callback_data=f"rank:{ev['id']}")
-    kb.button(text="👑 للمسؤول: اسحب فائز", callback_data=f"chwin:{ev['id']}")
-    kb.adjust(1)
+    kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}")
+    kb.adjust(2)
     return kb.as_markup()
 
 
@@ -486,7 +493,7 @@ async def check_join_goal(bot, db, ev_id):
             kb = InlineKeyboardBuilder()
             kb.button(text="🎯 اختيار الفائز بنفسي", callback_data=f"evpick:{ev_id}")
             kb.button(text="🎡 تدوير العجلة (عشوائي)", callback_data=f"evend:{ev_id}")
-            kb.adjust(1)
+            kb.adjust(2)
             await safe_send(bot, ev["owner_id"],
                             f"👥 وصل المنضمون إلى {ev['join_goal']} في «{esc(ev['title'])}» (#{ev_id}).\nاختر طريقة تحديد الفائز:",
                             reply_markup=kb.as_markup())
@@ -514,6 +521,76 @@ def schedule_refresh(bot, db, ev_id, delay=1.0):
             log.exception("schedule_refresh failed")
 
     _pending_refresh[ev_id] = _aio.create_task(_run())
+
+
+# ───────────── سحب من ألغى شرطاً بعد انضمامه ─────────────
+async def withdraw_user(bot, db, ev, uid, reason, notify=True):
+    """يزيل المستخدم من فعالية نشطة (مشاركة/قنوات/ترشيح/أصوات) ويبلغه. يرجع True إذا أُزيل شيء."""
+    def fn(c):
+        key = (ev["id"], uid)
+        n = c.execute("DELETE FROM participants WHERE event_id=? AND user_id=?", key).rowcount
+        n += c.execute("DELETE FROM event_entries WHERE event_id=? AND user_id=?", key).rowcount
+        c.execute("DELETE FROM entry_removals WHERE event_id=? AND user_id=?", key)
+        c.execute("DELETE FROM votes WHERE candidate_id IN "
+                  "(SELECT id FROM candidates WHERE event_id=? AND user_id=?)", key)
+        n += c.execute("DELETE FROM candidates WHERE event_id=? AND user_id=?", key).rowcount
+        n += c.execute("DELETE FROM votes WHERE event_id=? AND voter_id=?", key).rowcount
+        return n
+
+    if not await db.tx(fn):
+        return False
+    schedule_refresh(bot, db, ev["id"])
+    await audit(db, 0, "withdrawn", f"{ev['id']}:{uid}:{reason}")
+    if notify:
+        await safe_send(bot, uid, f"⚠️ تم سحبك من «{esc(ev['title'])}» لأنك {reason}.\n"
+                                  "أعد الشرط ثم انضم من جديد.")
+    return True
+
+
+async def on_left_chat(bot, db, chat_id, uid):
+    """غادر قناة إجبارية (عامة أو خاصة بفعالية): يُسحب من كل فعالية تشترطها."""
+    clear_gate(uid)
+    if await db.val("SELECT 1 FROM mandatory_channels WHERE chat_id=?", chat_id):
+        events = await db.all("SELECT * FROM events WHERE status='active'")
+    else:
+        events = await db.all("SELECT e.* FROM events e JOIN event_channels c ON c.event_id=e.id "
+                              "WHERE e.status='active' AND c.chat_id=?", chat_id)
+    for ev in events:
+        await withdraw_user(bot, db, ev, uid, "غادرت قناة إجبارية")
+
+
+async def sweep_comments(bot, db, ev):
+    """يسحب من سبق أن علّق ثم مسح تعليقه. لا يفعل شيئاً إذا كانت القراءة ناقصة."""
+    involved = [r["user_id"] for r in await db.all(
+        "SELECT user_id FROM comment_hits WHERE event_id=? AND user_id IN ("
+        "SELECT user_id FROM participants WHERE event_id=? UNION "
+        "SELECT user_id FROM candidates WHERE event_id=? UNION "
+        "SELECT voter_id FROM votes WHERE event_id=?)", *([ev["id"]] * 4))]
+    if not involved:
+        return 0
+    res = await userbot.commenters(ev, max_age=userbot.FRESH)
+    if res is None or not res[1]:
+        return 0
+    removed = 0
+    for uid in involved:
+        if uid in res[0] or await db.val(
+                "SELECT 1 FROM admin_overrides WHERE event_id=? AND user_id=? AND code='comment'", ev["id"], uid):
+            continue
+        await db.run("DELETE FROM comment_hits WHERE event_id=? AND user_id=?", ev["id"], uid)
+        removed += await withdraw_user(bot, db, ev, uid, "مسحت تعليقك")
+    return removed
+
+
+async def comment_watcher(bot, db):
+    while True:
+        await asyncio.sleep(COMMENT_EVERY)
+        try:
+            if userbot.ready():
+                for ev in await db.all("SELECT * FROM events WHERE status='active' AND comment_url IS NOT NULL"):
+                    await sweep_comments(bot, db, ev)
+                    await asyncio.sleep(1)
+        except Exception:
+            log.exception("comment watcher error")
 
 
 # ───────────── إنهاء الفعاليات والسحب ─────────────
@@ -551,6 +628,9 @@ async def has_valid_entry(bot, db, ev, uid):
 
 async def finish_event(bot, db, event_id, manual=None):
     """manual = قائمة ايديات فائزين يحددها المنظّم (بدل السحب التلقائي)."""
+    active = await db.one("SELECT * FROM events WHERE id=? AND status='active'", event_id)
+    if active and userbot.ready() and active.get("comment_url"):
+        await sweep_comments(bot, db, active)   # آخر فحص للتعليقات قبل السحب
     if not await db.run("UPDATE events SET status='ending' WHERE id=? AND status='active'", event_id):
         return None
     ev = await db.one("SELECT * FROM events WHERE id=?", event_id)
@@ -624,47 +704,153 @@ async def wheel_animation(bot, chat_id, names):
     return msg
 
 
-async def announce(bot, db, ev, winners, proof, ranking):
-    wrows = [await user_row(db, w) for w in winners]
+def winner_link(u):
+    """اسم الفائز كرابط يفتح محادثته."""
+    name = esc(u.get("first_name") or u.get("username") or str(u["user_id"]))
+    return f'<a href="tg://openmessage?user_id={u["user_id"]}">{name}</a>'
+
+
+REROLL_TEXT = "🔄 اختيار فائز آخر"
+
+
+def winner_markups(wrows, ev_id):
+    """أزرار بأسماء الفائزين، بعدة بدائل: تليجرام قد يرفض بعض أنواع الروابط."""
+    if not wrows:
+        return [None]
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    out = []
+    for url_of in (lambda w: f"tg://openmessage?user_id={w['user_id']}",
+                   lambda w: f"tg://user?id={w['user_id']}",
+                   lambda w: f"https://t.me/{w['username']}" if w.get("username") else None):
+        kb = InlineKeyboardBuilder()
+        added = 0
+        for w in wrows[:30]:
+            url = url_of(w)
+            if url:
+                kb.button(text=f"🏆 {w.get('first_name') or w.get('username') or w['user_id']}", url=url)
+                added += 1
+        if added:
+            kb.button(text=REROLL_TEXT, callback_data=f"rr:{ev_id}")
+            kb.adjust(*([2] * (added // 2) + [1] * (added % 2) + [1]))
+            out.append(kb.as_markup())
+    last = InlineKeyboardBuilder()   # إن رُفضت كل روابط الأسماء يبقى زر الإعادة
+    last.button(text=REROLL_TEXT, callback_data=f"rr:{ev_id}")
+    return out + [last.as_markup()]
+
+
+async def show_result(bot, ev, text, wrows):
+    """يحوّل رسالة الرولت نفسها إلى إعلان الفائز؛ إن تعذر (محذوفة مثلاً) يرسل رسالة جديدة."""
+    chat = ev["channel_id"]
+    markups = winner_markups(wrows, ev["id"])
+    if ev["message_id"]:
+        for markup in markups:
+            for attempt in range(2):
+                try:
+                    await bot.edit_message_text(text, chat_id=chat, message_id=ev["message_id"], reply_markup=markup)
+                    return
+                except Exception as e:
+                    wait = getattr(e, "retry_after", None)
+                    if wait and not attempt:
+                        await _aio.sleep(min(int(wait) + 1, 30))
+                        continue
+                    log.warning("edit result failed: %s", e)
+                    break
+    for markup in markups:
+        if await safe_send(bot, chat, text, reply_markup=markup):
+            return
+
+
+def result_text(ev, wrows, ranking, rerolled=False):
     lines = [f"🏁 <b>انتهت الفعالية</b>\n\n<b>{esc(ev['title'])}</b>"]
+    if ev["prize"]:
+        lines.append(f"🎁 الجائزة: {esc(ev['prize'])}")
     if ev["kind"] == "votes" and ranking:
         lines.append("\n📊 الترتيب:")
         for i, r in enumerate(ranking[:10], 1):
             lines.append(f"{i}. {esc(r['name'])} — {r['votes']} صوت")
     if wrows:
-        lines.append("\n🏆 الفائزون:")
-        lines += [f"{i}. {mention(w)}" for i, w in enumerate(wrows, 1)]
+        lines.append("\n🏆 " + ("الفائز:" if len(wrows) == 1 else "الفائزون:"))
+        lines += [f"{i}. {winner_link(w)}" for i, w in enumerate(wrows, 1)]
     else:
         lines.append("\nلا يوجد فائزون مؤهلون.")
-    text = "\n".join(lines)
+    if rerolled:
+        lines.append("\n🔄 تم اختيار فائز آخر من قبل المنظّم.")
+    return "\n".join(lines)
+
+
+async def announce(bot, db, ev, winners, proof, ranking):
+    wrows = [await user_row(db, w) for w in winners]
+    text = result_text(ev, wrows, ranking)
     if ev["channel_id"]:
-        names = []
-        if ev["kind"] != "votes":
-            rows = await db.all("SELECT u.first_name, u.username FROM participants p JOIN users u ON u.user_id=p.user_id "
-                                "WHERE p.event_id=? ORDER BY RANDOM() LIMIT 30", ev["id"])
-            names = [r["first_name"] or r["username"] or "?" for r in rows]
-            msg = await wheel_animation(bot, ev["channel_id"], names)
-            try:
-                if msg:
-                    await bot.edit_message_text(text, chat_id=ev["channel_id"], message_id=msg.message_id)
-                else:
-                    await bot.send_message(ev["channel_id"], text)
-            except Exception as e:
-                log.warning("announce failed: %s", e)
-        else:
-            await safe_send(bot, ev["channel_id"], text)
-        if ev["message_id"]:
-            try:
-                await bot.edit_message_reply_markup(chat_id=ev["channel_id"], message_id=ev["message_id"],
-                                                    reply_markup=None)
-            except Exception:
-                pass
+        await show_result(bot, ev, text, wrows)
     owner_note = f"✅ انتهت فعاليتك #{ev['id']}\n\n" + text
     await safe_send(bot, ev["owner_id"], owner_note)
     owner = await user_row(db, ev["owner_id"])
     for w in winners:
         prize = f"\n🎁 الجائزة: {esc(ev['prize'])}" if ev["prize"] else ""
         await safe_send(bot, w, f"🎉 مبروك! فزت في «{esc(ev['title'])}»{prize}\n\nتواصل مع المنظّم: {mention(owner)}")
+
+
+_reroll_lock = asyncio.Lock()
+
+
+async def reroll_winner(bot, db, ev_id, old_uid):
+    """يستبدل فائزاً بآخر مؤهل ويعدّل رسالة النتيجة. يرجع (True, ايدي الجديد) أو (False, سبب)."""
+    async with _reroll_lock:
+        ev = await db.one("SELECT * FROM events WHERE id=? AND status='ended'", ev_id)
+        if not ev:
+            return False, "الفعالية غير منتهية."
+        place = await db.val("SELECT place FROM winners WHERE event_id=? AND user_id=?", ev_id, old_uid)
+        if place is None:
+            return False, "هذا الفائز استُبدل مسبقاً."
+        skip = {r["user_id"] for r in await db.all(
+            "SELECT user_id FROM winners WHERE event_id=? UNION SELECT user_id FROM replaced_winners WHERE event_id=?",
+            ev_id, ev_id)}
+        ranking = []
+        if ev["kind"] == "votes":   # التالي بالترتيب حسب الأصوات
+            ranking = await db.all(
+                "SELECT c.user_id, c.name, COUNT(v.voter_id) AS votes FROM candidates c "
+                "LEFT JOIN votes v ON v.candidate_id=c.id WHERE c.approved=1 AND c.event_id=? GROUP BY c.id "
+                "ORDER BY votes DESC, c.created_at", ev_id)
+            order = [r["user_id"] for r in ranking if r["votes"] > 0]
+        else:
+            tickets = {}
+            if ev["kind"] == "chroulette":
+                for r in await db.all("SELECT user_id, COUNT(*) AS n FROM event_entries WHERE event_id=? GROUP BY user_id", ev_id):
+                    tickets[r["user_id"]] = min(r["n"], ev["max_channels"])
+                ids = list(tickets)
+            else:
+                ids = [r["user_id"] for r in await db.all("SELECT user_id FROM participants WHERE event_id=?", ev_id)]
+                if ev["invite_bonus"]:
+                    for r in await db.all(
+                            "SELECT i.inviter_id AS u, COUNT(*) AS n FROM event_invites i JOIN participants p "
+                            "ON p.event_id=i.event_id AND p.user_id=i.user_id WHERE i.event_id=? GROUP BY i.inviter_id", ev_id):
+                        tickets[r["u"]] = 1 + min(r["n"], ev["invite_bonus"])
+            order = draw_order(ids, secrets.token_hex(8), tickets)
+        new = None
+        for uid in order:
+            if uid in skip or await check_user(bot, db, ev, uid):
+                continue
+            if ev["kind"] == "chroulette" and not await has_valid_entry(bot, db, ev, uid):
+                continue
+            new = uid
+            break
+        if new is None:
+            return False, "ماكو مشارك آخر مستوفي للشروط."
+
+        def fn(c):
+            c.execute("INSERT OR IGNORE INTO replaced_winners(event_id,user_id) VALUES(?,?)", (ev_id, old_uid))
+            c.execute("DELETE FROM winners WHERE event_id=? AND user_id=?", (ev_id, old_uid))
+            c.execute("INSERT INTO winners(event_id,user_id,place) VALUES(?,?,?)", (ev_id, new, place))
+        await db.tx(fn)
+        wrows = [await user_row(db, r["user_id"]) for r in
+                 await db.all("SELECT user_id FROM winners WHERE event_id=? ORDER BY place", ev_id)]
+        if ev["channel_id"]:
+            await show_result(bot, ev, result_text(ev, wrows, ranking, rerolled=True), wrows)
+    owner = await user_row(db, ev["owner_id"])
+    await safe_send(bot, new, f"🎉 مبروك! فزت في «{esc(ev['title'])}»\n\nتواصل مع المنظّم: {mention(owner)}")
+    await safe_send(bot, old_uid, f"ℹ️ اختار المنظّم فائزاً آخر في «{esc(ev['title'])}».")
+    return True, new
 
 
 async def check_spike(bot, db, ev, cand_id):
@@ -1055,7 +1241,7 @@ async def scheduler(bot, db):
                         kb = InlineKeyboardBuilder()
                         kb.button(text="🎯 اختيار الفائز بنفسي", callback_data=f"evpick:{e['id']}")
                         kb.button(text="🎡 تدوير العجلة (تلقائي)", callback_data=f"evend:{e['id']}")
-                        kb.adjust(1)
+                        kb.adjust(2)
                         await safe_send(bot, e["owner_id"],
                                         f"⏰ انتهى وقت «{esc(e['title'])}» (#{e['id']}).\nاختر طريقة تحديد الفائز:",
                                         reply_markup=kb.as_markup())
@@ -1091,6 +1277,7 @@ async def sync_commands(bot):
                     BotCommand(command="backup", description="🗄 نسخة احتياطية"),
                     BotCommand(command="user", description="🔎 بحث عن مستخدم"),
                     BotCommand(command="flags", description="🚩 المنظّمون المعلَّمون")]
+    owner.append(BotCommand(command="userbot", description="📱 ربط حساب فحص التعليقات"))
     mod = base + [BotCommand(command="admin", description="⚙️ لوحة الإدارة")]
     try:
         await bot.set_my_commands(base, scope=BotCommandScopeDefault())

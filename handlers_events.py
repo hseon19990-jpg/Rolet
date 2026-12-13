@@ -62,14 +62,13 @@ async def lang_of(uid):
 async def m_new(cb: CallbackQuery):
     lang = await lang_of(cb.from_user.id)
     kb = InlineKeyboardBuilder()
-    kb.button(text="🎡 روليت (إعداد كامل)", callback_data="new:roulette")
-    kb.button(text="🏆 مسابقة أصوات (إعداد كامل)", callback_data="new:votes")
-    kb.button(text="🌐 رولت القنوات (للمشرفين)", callback_data="new:chroulette")
-    kb.button(text="⚡ روليت سريع: 24 ساعة • فائز 1", callback_data="tpl:r24")
-    kb.button(text="⚡ روليت: 3 أيام • 3 فائزين", callback_data="tpl:r72")
-    kb.button(text="⚡ أصوات: 7 أيام • 3 فائزين", callback_data="tpl:v7")
+    for text, data in (("⚡ رولت سريع", "quick:start"), ("🎡 روليت كامل", "new:roulette"),
+                       ("🏆 مسابقة أصوات", "new:votes"), ("🌐 رولت القنوات", "new:chroulette"),
+                       ("⏱ 24 ساعة • فائز", "tpl:r24"), ("⏱ 3 أيام • 3 فائزين", "tpl:r72"),
+                       ("🗳 أصوات 7 أيام", "tpl:v7")):
+        kb.button(text=text, callback_data=data)
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, "➕ <b>إنشاء فعالية</b>\nاختر النوع أو قالب جاهز:", kb.as_markup())
     await cb.answer()
 
@@ -122,7 +121,7 @@ async def advance(target, state: FSMContext):
     if "hours" not in d:
         await state.set_state(New.hours)
         kb = InlineKeyboardBuilder()
-        kb.button(text="♾ مفتوح (أنهيها بنفسي)", callback_data="d:0")
+        kb.button(text="♾ مفتوح", callback_data="d:0")
         return await target.answer("⏰ كم ساعة تستمر الفعالية؟\nأرسل <b>رقماً</b> (عدد الساعات) أو اضغط «مفتوح»:",
                                    reply_markup=kb.as_markup())
     if "goal" not in d:
@@ -140,17 +139,17 @@ async def advance(target, state: FSMContext):
     if "draw_mode" not in d:
         await state.set_state(New.mode)
         kb = InlineKeyboardBuilder()
-        kb.button(text="🎡 تلقائي (سحب عشوائي عند انتهاء الوقت)", callback_data="dm:auto")
-        kb.button(text="🎯 يدوي (أنا أحدد الفائز وأنهي متى أريد)", callback_data="dm:manual")
-        kb.adjust(1)
+        kb.button(text="🎡 تلقائي", callback_data="dm:auto")
+        kb.button(text="🎯 يدوي", callback_data="dm:manual")
+        kb.adjust(2)
         return await target.answer("🎯 كيف يتحدد الفائز؟\n(تقدر بكل الأحوال تدوّر العجلة أو تنهي الفعالية يدوياً قبل الوقت)",
                                    reply_markup=kb.as_markup())
     if d.get("kind") == "votes" and "approve" not in d:
         await state.set_state(New.mode)
         kb = InlineKeyboardBuilder()
-        kb.button(text="⚡ مباشرة (يدخل المتسابق فوراً)", callback_data="ap:0")
-        kb.button(text="✋ بموافقتي أو موافقة المشرف", callback_data="ap:1")
-        kb.adjust(1)
+        kb.button(text="⚡ مباشرة", callback_data="ap:0")
+        kb.button(text="✋ بموافقة", callback_data="ap:1")
+        kb.adjust(2)
         return await target.answer("🙋 كيف يدخل المتسابقون؟", reply_markup=kb.as_markup())
     if "channel" not in d:
         await state.set_state(New.channel)
@@ -160,7 +159,7 @@ async def advance(target, state: FSMContext):
         for r in rows:
             kb.button(text=f"📺 {r['title']}", callback_data=f"pch:{r['chat_id']}")
         kb.button(text="➕ إضافة قناة", callback_data="wch:add")
-        kb.adjust(1)
+        kb.adjust(2)
         txt = "📺 اختر القناة اللي ينشر فيها البوت الفعالية:" if rows else \
             "📺 ما عندك قنوات مضافة. اضغط «إضافة قناة» (لازم البوت مشرف فيها وأنت مشرف أيضاً)."
         return await target.answer(txt, reply_markup=kb.as_markup())
@@ -337,15 +336,15 @@ async def show_conditions(target, state, edit=None):
     kb = InlineKeyboardBuilder()
     kb.row(B(text=f"🔐 التحقق: {'✅' if d.get('verify', True) else '❌'}", callback_data="c:ver"),
            B(text=f"📺 قناة الفعالية: {'✅' if d.get('own', True) else '❌'}", callback_data="c:own"))
-    kb.row(B(text="📢 إضافة قناة اشتراك", callback_data="c:chan"))
+    chans = [B(text="📢 إضافة قناة", callback_data="c:chan")]
     if d.get("extra"):
-        kb.row(B(text="🗑 إزالة قناة اشتراك", callback_data="c:xdel"))
+        chans.append(B(text="🗑 إزالة قناة", callback_data="c:xdel"))
+    kb.row(*chans)
     kb.row(B(text="💎 بريميوم", callback_data="c:prem"), B(text="💬 تعليق", callback_data="c:com"))
     kb.row(B(text="🤖 تفعيل بوت", callback_data="c:bot"), B(text="🗳 تصويت", callback_data="c:vote"))
-    if d["kind"] == "roulette":
-        kb.row(B(text="🎟 فرص بالدعوة", callback_data="c:inv"))
-    kb.row(B(text="✏️ تعديل الوصف", callback_data="c:desc"))
-    kb.row(B(text="🚀 نشر الفعالية", callback_data="c:done"))
+    extra_row = [B(text="🎟 فرص بالدعوة", callback_data="c:inv")] if d["kind"] == "roulette" else []
+    kb.row(*extra_row, B(text="✏️ الوصف", callback_data="c:desc"))
+    kb.row(B(text="🚀 نشر", callback_data="c:done"), B(text="⏰ جدولة", callback_data="c:sched"))
     kb.row(B(text="❌ إلغاء", callback_data="c:cancel"))
     await target.answer("\n".join(lines), reply_markup=kb.as_markup())
 
@@ -375,7 +374,7 @@ async def cb_cond(cb: CallbackQuery, state: FSMContext, bot: Bot):
         for i, ch in enumerate(extra):
             kb.button(text=f"🗑 {ch.get('title') or ch['chat_id']}", callback_data=f"c:xd:{i}")
         kb.button(text="↩️ رجوع", callback_data="c:xd:back")
-        kb.adjust(1)
+        kb.adjust(2)
         await cb.answer()
         return await cb.message.answer("اختر القناة اللي تبي تشيلها من الشروط:", reply_markup=kb.as_markup())
     if act.startswith("xd:"):
@@ -405,7 +404,7 @@ async def cb_cond(cb: CallbackQuery, state: FSMContext, bot: Bot):
         await state.set_state(New.cond_text)
         kb = InlineKeyboardBuilder()
         kb.button(text="↩️ رجوع", callback_data="cg:back")
-        kb.adjust(1)
+        kb.adjust(2)
         await cb.answer()
         return await cb.message.answer(
             "💬 <b>شرط التعليق</b>\n"
@@ -446,6 +445,10 @@ async def cb_cond(cb: CallbackQuery, state: FSMContext, bot: Bot):
         await state.set_state(New.cond_text)
         await cb.answer()
         return await cb.message.answer("✏️ أرسل النص اللي تبيه يظهر مكان الشروط بمنشور الفعالية (حتى 300 حرف).")
+    if act == "sched":
+        from handlers_extra import ask_time
+        await cb.answer()
+        return await ask_time(cb.message, state)
     if act == "done":
         await cb.answer()
         return await publish(cb, state, bot)
@@ -586,16 +589,19 @@ async def in_cond_text(m: Message, state: FSMContext, bot: Bot):
 
 
 async def publish(cb, state, bot):
+    await publish_event(cb.message, cb.from_user.id, state, bot)
+
+
+async def publish_event(target, uid, state, bot):
     db = ctx.db
     d = await state.get_data()
-    uid = cb.from_user.id
     if not d.get("channel"):
-        return await cb.message.answer("❌ لازم تختار قناة للنشر.")
+        return await target.answer("❌ لازم تختار قناة للنشر.")
     if not await _bot_is_admin(bot, d["channel"]):
-        return await cb.message.answer("❌ البوت ليس مشرفاً في قناة النشر. اجعله مشرفاً فيها ثم انشر مرة ثانية.")
+        return await target.answer("❌ البوت ليس مشرفاً في قناة النشر. اجعله مشرفاً فيها ثم انشر مرة ثانية.")
     # يُعاد التحقق وقت النشر: قد يكون المستخدم أُزيل من الإشراف
     if not await is_channel_admin(bot, d["channel"], uid):
-        return await cb.message.answer("❌ لازم تكون مشرفاً في قناة النشر.")
+        return await target.answer("❌ لازم تكون مشرفاً في قناة النشر.")
     eid = await db.insert(
         "INSERT INTO events(owner_id,kind,title,prize,winners,channel_id,created_at,end_at,need_premium,"
         "comment_chat,comment_text,need_bot_url,invite_bonus,promo_text,min_members,max_channels,comment_url,vote_url,draw_mode,approve_mode,vote_goal,join_goal,verify,custom_desc) "
@@ -626,15 +632,16 @@ async def publish(cb, state, bot):
         except Exception:
             await db.run("DELETE FROM events WHERE id=?", eid)
             await db.run("DELETE FROM event_channels WHERE event_id=?", eid)
-            return await cb.message.answer("❌ تعذر النشر بالقناة. تأكد أن البوت مشرف وله صلاحية نشر الرسائل.")
+            return await target.answer("❌ تعذر النشر بالقناة. تأكد أن البوت مشرف وله صلاحية نشر الرسائل.")
     await state.clear()
     await audit(db, uid, "event_created", eid)
     lang = await lang_of(uid)
     kb = InlineKeyboardBuilder()
-    kb.button(text="⚙️ إدارة الفعالية", callback_data=f"evm:{eid}")
+    kb.button(text="📌 تعديل الشروط", callback_data=f"evc:{eid}")
+    kb.button(text="⚙️ الإدارة", callback_data=f"evm:{eid}")
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
-    await cb.message.answer(f"✅ تم إنشاء الفعالية #{eid} ونشرها بالقناة.", reply_markup=kb.as_markup())
+    kb.adjust(2)
+    await target.answer(f"✅ تم إنشاء الفعالية #{eid} ونشرها بالقناة.", reply_markup=kb.as_markup())
 
 
 # ───────────── إدارة فعالياتي ─────────────
@@ -648,8 +655,10 @@ async def m_events(cb: CallbackQuery):
     for r in rows:
         kb.button(text=f"{icons.get(r['status'], '')} {KIND_ICON.get(r['kind'], '')} {r['title']}",
                   callback_data=f"evm:{r['id']}")
+    kb.button(text="⏰ المجدولة", callback_data="sc:list")
+    kb.button(text="🚫 قائمة الحظر", callback_data="bl:list")
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, "📋 <b>فعالياتك</b>" + ("" if rows else "\n\nما عندك فعاليات بعد."), kb.as_markup())
     await cb.answer()
 
@@ -686,21 +695,22 @@ async def manage_view(cb, ev):
            f"⏳ المتبقي: " + ("♾ مفتوحة" if left > 86400 * 365 * 5 else f"{left // 3600} ساعة {left % 3600 // 60} دقيقة"))
     kb = InlineKeyboardBuilder()
     if ev["status"] == "active":
-        kb.button(text="🎡 تدوير العجلة (سحب تلقائي الآن)" if ev["kind"] != "votes" else "🏁 إنهاء الآن (الأعلى أصواتاً)",
+        kb.button(text="🎡 اسحب الآن" if ev["kind"] != "votes" else "🏁 إنهاء الآن",
                   callback_data=f"evend:{ev['id']}")
         if ctx.is_owner(cb.from_user.id):
-            kb.button(text="🎯 اختيار الفائز يدوياً", callback_data=f"evpick:{ev['id']}")
+            kb.button(text="🎯 اختيار يدوي", callback_data=f"evpick:{ev['id']}")
         kb.button(text="⏱ +1 ساعة", callback_data=f"evext:{ev['id']}:1")
         kb.button(text="⏱ +24 ساعة", callback_data=f"evext:{ev['id']}:24")
         kb.button(text=f"🔐 التحقق: {'✅ مطلوب' if ev['verify'] else '❌ بدون'}", callback_data=f"evver:{ev['id']}")
-        kb.button(text="✏️ تعديل الوصف", callback_data=f"evdesc:{ev['id']}")
-        kb.button(text="📢 القنوات الإجبارية للفعالية", callback_data=f"evmc:{ev['id']}")
-        kb.button(text="🤝 مشاركة/نقل الصلاحيات", callback_data=f"evshr:{ev['id']}")
-        kb.button(text="❌ إلغاء الفعالية", callback_data=f"evcan:{ev['id']}")
+        kb.button(text="📌 الشروط", callback_data=f"evc:{ev['id']}")
+        kb.button(text="✏️ الوصف", callback_data=f"evdesc:{ev['id']}")
+        kb.button(text="📢 القنوات", callback_data=f"evmc:{ev['id']}")
+        kb.button(text="🤝 الصلاحيات", callback_data=f"evshr:{ev['id']}")
+        kb.button(text="❌ إلغاء", callback_data=f"evcan:{ev['id']}")
         if ev["kind"] != "votes":
-            kb.button(text=f"🔔 إشعارات الانضمام: {'✅' if ev['notify_owner'] else '❌'}", callback_data=f"evnote:{ev['id']}")
+            kb.button(text=f"🔔 الإشعارات: {'✅' if ev['notify_owner'] else '❌'}", callback_data=f"evnote:{ev['id']}")
     kb.button(text="⬅️", callback_data="m:events")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, txt, kb.as_markup())
     await cb.answer()
 
@@ -728,7 +738,7 @@ async def ev_desc_start(cb: CallbackQuery, state: FSMContext):
     if ev.get("custom_desc"):
         kb.button(text="↩️ رجوع للوصف التلقائي", callback_data=f"evdescx:{ev['id']}")
     kb.button(text="⬅️", callback_data=f"evm:{ev['id']}")
-    kb.adjust(1)
+    kb.adjust(2)
     await cb.answer()
     await cb.message.answer("✏️ أرسل الوصف الجديد اللي يظهر مكان الشروط بالمنشور (حتى 300 حرف).", reply_markup=kb.as_markup())
 
@@ -775,7 +785,7 @@ async def mand_view(cb, ev):
         kb.button(text=f"🗑 {r['title'] or r['chat_id']}", callback_data=f"evmcd:{ev['id']}:{r['chat_id']}")
     kb.button(text="➕ إضافة قناة", callback_data=f"evmca:{ev['id']}")
     kb.button(text="⬅️", callback_data=f"evm:{ev['id']}")
-    kb.adjust(1)
+    kb.adjust(2)
     await show(cb, txt, kb.as_markup())
     await cb.answer()
 
@@ -872,7 +882,7 @@ async def pick_render(cb, state):
     kb = InlineKeyboardBuilder()
     for uid, name in people[page * PICK_PAGE:(page + 1) * PICK_PAGE]:
         kb.button(text=f"{'✅' if uid in sel else '⬜'} {name[:40]}", callback_data=f"pk:t:{uid}")
-    kb.adjust(1)
+    kb.adjust(2)
     nav = InlineKeyboardBuilder()
     if page > 0:
         nav.button(text="◀️", callback_data=f"pk:p:{page - 1}")
@@ -984,7 +994,7 @@ async def m_channels(cb: CallbackQuery):
         kb.button(text=f"🗑 {r['title']} {'' if r['active'] else '(غير نشطة)'}", callback_data=f"chdel:{r['chat_id']}")
     kb.button(text="➕ إضافة قناة", callback_data="ch:add")
     kb.button(text=t(lang, "btn_home"), callback_data="m:home")
-    kb.adjust(1)
+    kb.adjust(2)
     txt = ("📺 <b>قنواتك</b>\nأضف قناتك لتظهر بالأقسام وتُحسب لها الأعضاء الجدد.\n"
            "شرط: البوت مشرف بالقناة وأنت مشرف فيها." + ("" if rows else "\n\nما أضفت قنوات بعد."))
     await show(cb, txt, kb.as_markup())
@@ -1126,7 +1136,7 @@ async def entry_msg(m: Message, state: FSMContext, bot: Bot):
     if cnt < ev["max_channels"]:
         kb2.button(text="➕ أضف قناة ثانية (فرصة إضافية)", callback_data=f"cadd:{ev['id']}")
     kb2.button(text="🏠", callback_data="m:home")
-    kb2.adjust(1)
+    kb2.adjust(2)
     await m.answer(f"✅ نُشرت الرسالة بقناتك «{esc(chat.title or '')}» وسُجّلت بالفعالية.\n🎟 فرصك الآن: {cnt}",
                    reply_markup=kb2.as_markup())
 
@@ -1142,7 +1152,7 @@ async def cmine(cb: CallbackQuery):
         txt += "\n\n⚠️ قنوات حُذفت رسالتها (أُزيلت من المسابقة):\n" + "\n".join(f"• {esc(g['title'] or '')}" for g in gone)
         for g in gone:
             kb.button(text=f"🔄 إعادة الإرسال «{(g['title'] or '')[:25]}»", callback_data=f"cret:{ev_id}:{g['chat_id']}")
-        kb.adjust(1)
+        kb.adjust(2)
     await cb.message.answer(txt, reply_markup=kb.as_markup() if gone else None)
     await cb.answer()
 
@@ -1269,7 +1279,7 @@ async def ch_win(cb: CallbackQuery, bot: Bot):
         kb.button(text="🎯 اختيار الفائز", callback_data=f"evpick:{ev['id']}")
         kb.button(text="🎡 سحب عشوائي الآن", callback_data=f"evend:{ev['id']}")
         kb.button(text="⚙️ إدارة الفعالية", callback_data=f"evm:{ev['id']}")
-        kb.adjust(1)
+        kb.adjust(2)
         try:
             await bot.send_message(uid, f"👑 «{esc(ev['title'])}»: اختر طريقة تحديد الفائز:", reply_markup=kb.as_markup())
             return await cb.answer("أرسلت لك خيارات تحديد الفائز بالخاص.", show_alert=True)

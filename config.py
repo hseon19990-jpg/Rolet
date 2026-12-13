@@ -15,6 +15,14 @@ OWNER_IDS = _ids(os.getenv("ADMIN_IDS", ""))
 # على Railway اربط Volume على المسار /data حتى ما تضيع البيانات
 # سر مشترك مع بوت ستارت لتأكيد إكمال الإحالة هناك (ضع نفس القيمة بالبوتين)
 STRAT_SECRET = os.getenv("STRAT_SECRET", "").strip()
+# من my.telegram.org — لربط حساب المالك (فحص التعليقات)
+API_ID = int(os.getenv("API_ID", "0").strip() or 0)
+API_HASH = os.getenv("API_HASH", "").strip()
+TG_SESSION = os.getenv("TG_SESSION", "").strip()   # اختياري: جلسة Telethon جاهزة
+# كل كم ثانية يعيد فحص مسح التعليقات
+COMMENT_EVERY = max(120, int(os.getenv("COMMENT_EVERY", "600") or 600))
+# فرق توقيت جدولة النشر عن UTC (العراق +3)
+TZ_OFFSET = int(os.getenv("TZ_OFFSET", "3") or 3)
 PORT = int(os.getenv("PORT", "8080") or 8080)
 DB_PATH = os.getenv("DB_PATH") or ("/data/bot.db" if os.path.isdir("/data") else "bot.db")
 
