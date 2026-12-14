@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import ctx
+from richtext import plain_text, rich_html
 import userbot
 from config import OWNER_IDS
 from i18n import t
@@ -523,7 +524,7 @@ async def show_share(target, uid, ev_id):
         kb.button(text="✅ انضم للفعالية", callback_data=f"join:{ev_id}")
     kb.adjust(2)
     await target.answer(
-        f"🎟 <b>رابطك الخاص بفعالية «{esc(ev['title'])}»</b>\n\n🔗 {link}\n\n"
+        f"🎟 <b>رابطك الخاص بفعالية «{rich_html(ev['title'])}»</b>\n\n🔗 {link}\n\n"
         f"كل صديق يدخل من رابطك ويشارك = فرصة إضافية لك (حتى {ev['invite_bonus']}).\n"
         f"👥 دعواتك المشاركة: {cnt}\n🎯 فرصك الآن: {chances}"
         + ("" if joined else "\n\n⚠️ انضم أنت أيضاً حتى تدخل السحب."),
@@ -633,7 +634,7 @@ async def finish_candidate(bot, msg, u, ev, lang, name, cb):
             targets.add(r["user_id"])
         for tid in targets:
             try:
-                await bot.send_message(tid, f"🙋 طلب مشاركة بمسابقة «{esc(ev['title'])}»\nالاسم: {esc(name)}\nID: {u.id}",
+                await bot.send_message(tid, f"🙋 طلب مشاركة بمسابقة «{rich_html(ev['title'])}»\nالاسم: {esc(name)}\nID: {u.id}",
                                        reply_markup=okb.as_markup())
             except Exception:
                 pass
@@ -794,7 +795,7 @@ async def dir_channel(cb: CallbackQuery):
            f"🏁 فعاليات منتهية: {ended}\n\n🔴 النشطة الآن:" + ("" if active else " —"))
     kb = InlineKeyboardBuilder()
     for e in active:
-        kb.button(text=f"{KIND_ICON.get(e['kind'], '')} {e['title']}", callback_data=f"ev:{e['id']}")
+        kb.button(text=f"{KIND_ICON.get(e['kind'], '')} {plain_text(e['title'])}", callback_data=f"ev:{e['id']}")
     if ch["username"]:
         kb.button(text="↗️ فتح القناة", url=f"https://t.me/{ch['username']}")
     kb.button(text="⬅️", callback_data="m:dir")
@@ -957,7 +958,7 @@ async def dir_live(cb: CallbackQuery):
                             "ORDER BY featured DESC, end_at LIMIT 15", now())
     kb = InlineKeyboardBuilder()
     for r in rows:
-        kb.button(text=f"{'⭐ ' if r['featured'] else ''}{KIND_ICON.get(r['kind'], '')} {r['title']}", callback_data=f"ev:{r['id']}")
+        kb.button(text=f"{'⭐ ' if r['featured'] else ''}{KIND_ICON.get(r['kind'], '')} {plain_text(r['title'])}", callback_data=f"ev:{r['id']}")
     kb.button(text="⬅️", callback_data="m:dir")
     kb.adjust(2)
     await show(cb, "🔴 <b>الفعاليات الجارية الآن</b>" + ("" if rows else "\n\nلا توجد فعاليات حالياً."), kb.as_markup())
@@ -969,7 +970,7 @@ async def dir_wins(cb: CallbackQuery):
     rows = await ctx.db.all(
         "SELECT e.title, w.place, u.user_id, u.first_name, u.username FROM winners w JOIN events e ON e.id=w.event_id "
         "JOIN users u ON u.user_id=w.user_id ORDER BY e.end_at DESC, w.place LIMIT 15")
-    txt = "🏅 <b>سجل الفائزين</b>\n\n" + ("\n".join(f"{esc(r['title'])} — #{r['place']} {mention(r)}" for r in rows) or "لا فائزين بعد.")
+    txt = "🏅 <b>سجل الفائزين</b>\n\n" + ("\n".join(f"{rich_html(r['title'])} — #{r['place']} {mention(r)}" for r in rows) or "لا فائزين بعد.")
     kb = InlineKeyboardBuilder()
     kb.button(text="⬅️", callback_data="m:dir")
     await show(cb, txt, kb.as_markup())

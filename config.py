@@ -51,8 +51,9 @@ DEFAULTS = {
     "withdraw_amounts": "50,100,150,250",   # مبالغ السحب بالنجوم المتاحة للعضو (النجمة = نقطة)
     "strat_secret": "",        # سر الربط مع ستارت (يُضبط من زر بالإعدادات، لا يُعرض)
     "points_per_ref": "1",     # نقاط المحيل عن كل إحالة مؤكدة
+    "icons": "{}",             # أيقونات الأزرار المميزة {مفتاح_الزر: custom_emoji_id} (تُضبط بالأمر /icon)
     "last_backup": "0",
     "last_weekly": "0",
     "last_digest": "0",
 }
-EDITABLE = [k for k in DEFAULTS if not k.startswith("last_") and k != "strat_secret"]
+EDITABLE = [k for k in DEFAULTS if not k.startswith("last_") and k not in ("strat_secret", "icons")]

@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import ctx
+from richtext import pack, plain_text, rich_html
 from i18n import t
 from handlers_user import fails_screen
 from services import (KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
@@ -175,20 +176,31 @@ async def advance(target, state: FSMContext):
 
 @router.message(StateFilter(New.title), F.text, NOT_CMD)
 async def in_title(m: Message, state: FSMContext):
-    await state.update_data(title=m.text.strip()[:100])
+    val, too_long = pack(m, 100)
+    if too_long:
+        return await m.answer("⚠️ العنوان طويل، الحد الأقصى 100 حرف.")
+    await state.update_data(title=val)
     await advance(m, state)
 
 
 @router.message(StateFilter(New.prize), F.text, NOT_CMD)
 async def in_prize(m: Message, state: FSMContext):
-    txt = m.text.strip()
-    await state.update_data(prize=None if txt == "-" else txt[:150])
+    if m.text.strip() == "-":
+        await state.update_data(prize=None)
+    else:
+        val, too_long = pack(m, 150)
+        if too_long:
+            return await m.answer("⚠️ نص الجائزة طويل، الحد الأقصى 150 حرف.")
+        await state.update_data(prize=val)
     await advance(m, state)
 
 
 @router.message(StateFilter(New.promo), F.text, NOT_CMD)
 async def in_promo(m: Message, state: FSMContext):
-    await state.update_data(promo=m.text.strip()[:800])
+    val, too_long = pack(m, 800)
+    if too_long:
+        return await m.answer("⚠️ النص طويل، الحد الأقصى 800 حرف.")
+    await state.update_data(promo=val)
     await advance(m, state)
 
 
@@ -314,7 +326,7 @@ async def wch_add_msg(m: Message, state: FSMContext, bot: Bot):
 async def show_conditions(target, state, edit=None):
     d = await state.get_data()
     await state.set_state(New.cond)
-    lines = [f"📝 <b>{esc(d['title'])}</b>",
+    lines = [f"📝 <b>{rich_html(d['title'])}</b>",
              f"{KIND_LABEL[d['kind']]} • 👑 {d['winners']} • ⏰ " + ("مفتوح" if d['hours'] > 24 * 365 else f"{d['hours']} ساعة")
              + ((f" • 🗳 {d['goal']} صوت" if d["kind"] == "votes" else f" • 👥 {d['goal']} منضم") if d.get("goal") else ""), "",
              "📌 <b>الشروط</b> (قنوات مالك البوت الإجبارية تُطبَّق تلقائياً على الجميع ولا يمكن إزالتها):",
@@ -561,8 +573,8 @@ async def in_cond_text(m: Message, state: FSMContext, bot: Bot):
             return await m.answer(err)
         return await set_comment_group(m, state, bot, chat, url)
     if ask == "desc":
-        txt = (m.text or "").strip()
-        if not txt or len(txt) > 300:
+        txt, too_long = pack(m, 300)
+        if not txt or too_long:
             return await m.answer("أرسل نص من 1 إلى 300 حرف.")
         await state.update_data(custom_desc=txt, ask=None)
     elif ask == "vote":
@@ -653,7 +665,7 @@ async def m_events(cb: CallbackQuery):
     kb = InlineKeyboardBuilder()
     icons = {"active": "🟢", "ended": "🏁", "cancelled": "⛔", "ending": "⏳"}
     for r in rows:
-        kb.button(text=f"{icons.get(r['status'], '')} {KIND_ICON.get(r['kind'], '')} {r['title']}",
+        kb.button(text=f"{icons.get(r['status'], '')} {KIND_ICON.get(r['kind'], '')} {plain_text(r['title'])}",
                   callback_data=f"evm:{r['id']}")
     kb.button(text="⏰ المجدولة", callback_data="sc:list")
     kb.button(text="🚫 قائمة الحظر", callback_data="bl:list")
@@ -689,7 +701,7 @@ async def manage_view(cb, ev):
     cnt = await db.val("SELECT COUNT(*) FROM participants WHERE event_id=?", ev["id"]) if ev["kind"] != "votes" \
         else await db.val("SELECT COUNT(*) FROM candidates WHERE approved=1 AND event_id=?", ev["id"])
     left = max(0, ev["end_at"] - now())
-    txt = (f"⚙️ <b>{esc(ev['title'])}</b> (#{ev['id']})\nالحالة: {ev['status']}\n"
+    txt = (f"⚙️ <b>{rich_html(ev['title'])}</b> (#{ev['id']})\nالحالة: {ev['status']}\n"
            + (f"🎯 الفائز: {'يدوي' if is_manual(ev) else 'عشوائي'}\n" if ctx.is_owner(cb.from_user.id) else "") +
            f"{'👥 المشاركون' if ev['kind'] != 'votes' else '🙋 المتسابقون'}: {cnt}\n"
            f"⏳ المتبقي: " + ("♾ مفتوحة" if left > 86400 * 365 * 5 else f"{left // 3600} ساعة {left % 3600 // 60} دقيقة"))
@@ -746,8 +758,8 @@ async def ev_desc_start(cb: CallbackQuery, state: FSMContext):
 @router.message(StateFilter(EvDesc.wait), F.text)
 async def ev_desc_save(m: Message, state: FSMContext, bot: Bot):
     d = await state.get_data()
-    txt = (m.text or "").strip()
-    if not txt or len(txt) > 300:
+    txt, too_long = pack(m, 300)
+    if not txt or too_long:
         return await m.answer("أرسل نص من 1 إلى 300 حرف.")
     ev = await ctx.db.one("SELECT * FROM events WHERE id=?", d.get("desc_ev"))
     if not ev or (ev["owner_id"] != m.from_user.id and not ctx.is_admin(m.from_user.id)):
@@ -893,7 +905,7 @@ async def pick_render(cb, state):
     kb.attach(nav)
     kb.row(InlineKeyboardButton(text=f"🏁 اعتماد الفائزين ({len(sel)}/{ev['winners']})", callback_data="pk:ok"))
     kb.row(InlineKeyboardButton(text="❌ إلغاء", callback_data="pk:x"))
-    txt = (f"🎯 <b>اختيار الفائز يدوياً</b> — {esc(ev['title'])}\n"
+    txt = (f"🎯 <b>اختيار الفائز يدوياً</b> — {rich_html(ev['title'])}\n"
            f"اختر حتى {ev['winners']} فائز من {len(people)} "
            f"{'متسابق' if ev['kind'] == 'votes' else 'مشارك'}، ثم اضغط «اعتماد».")
     await show(cb, txt, kb.as_markup())
@@ -1247,10 +1259,10 @@ async def cand_decide(cb: CallbackQuery, bot: Bot):
     if act == "ok":
         await ctx.db.run("UPDATE candidates SET approved=1 WHERE id=?", row["id"])
         link = f"https://t.me/{ctx.bot_username}?start=v_{ev['id']}_{row['id']}"
-        msg = f"✅ تم قبولك في «{esc(ev['title'])}»\nرابطك لجلب الأصوات:\n{link}"
+        msg = f"✅ تم قبولك في «{rich_html(ev['title'])}»\nرابطك لجلب الأصوات:\n{link}"
     else:
         await ctx.db.run("DELETE FROM candidates WHERE id=? AND approved=0", row["id"])
-        msg = f"❌ لم يتم قبول مشاركتك في «{esc(ev['title'])}»."
+        msg = f"❌ لم يتم قبول مشاركتك في «{rich_html(ev['title'])}»."
     try:
         await bot.send_message(row["user_id"], msg)
     except Exception:
@@ -1281,7 +1293,7 @@ async def ch_win(cb: CallbackQuery, bot: Bot):
         kb.button(text="⚙️ إدارة الفعالية", callback_data=f"evm:{ev['id']}")
         kb.adjust(2)
         try:
-            await bot.send_message(uid, f"👑 «{esc(ev['title'])}»: اختر طريقة تحديد الفائز:", reply_markup=kb.as_markup())
+            await bot.send_message(uid, f"👑 «{rich_html(ev['title'])}»: اختر طريقة تحديد الفائز:", reply_markup=kb.as_markup())
             return await cb.answer("أرسلت لك خيارات تحديد الفائز بالخاص.", show_alert=True)
         except Exception:
             return await cb.answer("افتح البوت بالخاص (/start) ثم أعد الضغط.", show_alert=True)

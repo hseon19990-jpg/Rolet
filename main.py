@@ -18,6 +18,7 @@ import handlers_userbot
 import userbot
 from db import DB
 from middleware import GateMiddleware
+from ui import StripFancyOnError
 from services import comment_watcher, confirm_strat, entry_watcher, scheduler, sync_commands
 
 
@@ -57,6 +58,7 @@ async def main():
     ctx.db = DB(config.DB_PATH)
     ctx.mods = {r["user_id"] for r in await ctx.db.all("SELECT user_id FROM admins")}
     bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True))
+    bot.session.middleware(StripFancyOnError())   # يتراجع عن الألوان/الأيقونات تلقائياً لو رفضها تليجرام
     ctx.bot_username = (await bot.get_me()).username
     dp = Dispatcher(storage=MemoryStorage())
     dp.message.outer_middleware(GateMiddleware())

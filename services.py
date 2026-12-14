@@ -11,6 +11,7 @@ from html import escape as esc
 
 import ctx
 import userbot
+from richtext import rich_html
 from config import COMMENT_EVERY, OWNER_IDS
 
 log = logging.getLogger("bot")
@@ -363,9 +364,9 @@ KIND_ICON = {"roulette": "🎡", "votes": "🏆", "chroulette": "🌐"}
 
 
 async def event_text(db, ev):
-    lines = [f"{KIND_LABEL.get(ev['kind'], '')}\n\n<b>{esc(ev['title'])}</b>"]
+    lines = [f"{KIND_LABEL.get(ev['kind'], '')}\n\n<b>{rich_html(ev['title'])}</b>"]
     if ev["prize"]:
-        lines.append(f"🎁 الجائزة: {esc(ev['prize'])}")
+        lines.append(f"🎁 الجائزة: {rich_html(ev['prize'])}")
     lines.append(f"👑 عدد الفائزين: {ev['winners']}")
     lines.append(f"⏰ تنتهي: {fmt_time(ev['end_at'])}")
     if ev["kind"] != "votes" and ev["join_goal"]:
@@ -379,7 +380,7 @@ async def event_text(db, ev):
     # الوصف المخصّص من المالك يحلّ محلّ الشروط تماماً
     custom = (ev.get("custom_desc") or "").strip() if hasattr(ev, "get") else (ev["custom_desc"] or "").strip()
     if custom:
-        lines.append("\n📌 " + esc(custom))
+        lines.append("\n📌 " + rich_html(custom))
         return "\n".join(lines)
     # شرط واحد فقط (الأهم). التحقق والاشتراك الإجباري العام وصلاحية الإرسال لا تظهر؛ تُفحص بصمت داخل البوت
     cond = None
@@ -438,20 +439,20 @@ def post_markup(ev):
     link = f"https://t.me/{ctx.bot_username}?start=ev_{ev['id']}"
     kb = InlineKeyboardBuilder()
     if ev["kind"] == "roulette":   # واجهة القناة: انضم | انسحب، شارك (إن فُعّلت الدعوات)، وزر المسؤول
-        kb.button(text="✅ انضم", callback_data=f"chj:{ev['id']}")
-        kb.button(text="🚪 انسحب", callback_data=f"chl:{ev['id']}")
+        kb.button(text="✅ انضم", callback_data=f"chj:{ev['id']}", style="success")
+        kb.button(text="🚪 انسحب", callback_data=f"chl:{ev['id']}", style="danger")
         if ev["invite_bonus"]:
-            kb.button(text="📤 شارك", callback_data=f"chs:{ev['id']}")
-        kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}")
+            kb.button(text="📤 شارك", callback_data=f"chs:{ev['id']}", style="primary")
+        kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}", style="primary")
         kb.adjust(2)
         return kb.as_markup()
     if ev["kind"] != "votes":
-        kb.button(text="🎡 شارك الآن", url=link)
+        kb.button(text="🎡 شارك الآن", url=link, style="success")
     else:
-        kb.button(text="🙋 سجّل كمتسابق", url=link)
-        kb.button(text="🗳 صوّت", url=link)
+        kb.button(text="🙋 سجّل كمتسابق", url=link, style="success")
+        kb.button(text="🗳 صوّت", url=link, style="primary")
         kb.button(text="📊 الترتيب", callback_data=f"rank:{ev['id']}")
-    kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}")
+    kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}", style="primary")
     kb.adjust(2)
     return kb.as_markup()
 
@@ -495,7 +496,7 @@ async def check_join_goal(bot, db, ev_id):
             kb.button(text="🎡 تدوير العجلة (عشوائي)", callback_data=f"evend:{ev_id}")
             kb.adjust(2)
             await safe_send(bot, ev["owner_id"],
-                            f"👥 وصل المنضمون إلى {ev['join_goal']} في «{esc(ev['title'])}» (#{ev_id}).\nاختر طريقة تحديد الفائز:",
+                            f"👥 وصل المنضمون إلى {ev['join_goal']} في «{rich_html(ev['title'])}» (#{ev_id}).\nاختر طريقة تحديد الفائز:",
                             reply_markup=kb.as_markup())
         return
     await finish_event(bot, db, ev_id)
@@ -542,7 +543,7 @@ async def withdraw_user(bot, db, ev, uid, reason, notify=True):
     schedule_refresh(bot, db, ev["id"])
     await audit(db, 0, "withdrawn", f"{ev['id']}:{uid}:{reason}")
     if notify:
-        await safe_send(bot, uid, f"⚠️ تم سحبك من «{esc(ev['title'])}» لأنك {reason}.\n"
+        await safe_send(bot, uid, f"⚠️ تم سحبك من «{rich_html(ev['title'])}» لأنك {reason}.\n"
                                   "أعد الشرط ثم انضم من جديد.")
     return True
 
@@ -761,9 +762,9 @@ async def show_result(bot, ev, text, wrows):
 
 
 def result_text(ev, wrows, ranking, rerolled=False):
-    lines = [f"🏁 <b>انتهت الفعالية</b>\n\n<b>{esc(ev['title'])}</b>"]
+    lines = [f"🏁 <b>انتهت الفعالية</b>\n\n<b>{rich_html(ev['title'])}</b>"]
     if ev["prize"]:
-        lines.append(f"🎁 الجائزة: {esc(ev['prize'])}")
+        lines.append(f"🎁 الجائزة: {rich_html(ev['prize'])}")
     if ev["kind"] == "votes" and ranking:
         lines.append("\n📊 الترتيب:")
         for i, r in enumerate(ranking[:10], 1):
@@ -787,8 +788,8 @@ async def announce(bot, db, ev, winners, proof, ranking):
     await safe_send(bot, ev["owner_id"], owner_note)
     owner = await user_row(db, ev["owner_id"])
     for w in winners:
-        prize = f"\n🎁 الجائزة: {esc(ev['prize'])}" if ev["prize"] else ""
-        await safe_send(bot, w, f"🎉 مبروك! فزت في «{esc(ev['title'])}»{prize}\n\nتواصل مع المنظّم: {mention(owner)}")
+        prize = f"\n🎁 الجائزة: {rich_html(ev['prize'])}" if ev["prize"] else ""
+        await safe_send(bot, w, f"🎉 مبروك! فزت في «{rich_html(ev['title'])}»{prize}\n\nتواصل مع المنظّم: {mention(owner)}")
 
 
 _reroll_lock = asyncio.Lock()
@@ -848,8 +849,8 @@ async def reroll_winner(bot, db, ev_id, old_uid):
         if ev["channel_id"]:
             await show_result(bot, ev, result_text(ev, wrows, ranking, rerolled=True), wrows)
     owner = await user_row(db, ev["owner_id"])
-    await safe_send(bot, new, f"🎉 مبروك! فزت في «{esc(ev['title'])}»\n\nتواصل مع المنظّم: {mention(owner)}")
-    await safe_send(bot, old_uid, f"ℹ️ اختار المنظّم فائزاً آخر في «{esc(ev['title'])}».")
+    await safe_send(bot, new, f"🎉 مبروك! فزت في «{rich_html(ev['title'])}»\n\nتواصل مع المنظّم: {mention(owner)}")
+    await safe_send(bot, old_uid, f"ℹ️ اختار المنظّم فائزاً آخر في «{rich_html(ev['title'])}».")
     return True, new
 
 
@@ -872,12 +873,12 @@ async def send_reminders(bot, db):
             cnt = await db.val("SELECT COUNT(*) FROM candidates WHERE approved=1 AND event_id=?", ev["id"])
         else:
             cnt = await db.val("SELECT COUNT(*) FROM participants WHERE event_id=?", ev["id"])
-        await safe_send(bot, ev["owner_id"], f"⏰ فعاليتك «{esc(ev['title'])}» تنتهي خلال أقل من ساعة. المشاركون: {cnt}")
+        await safe_send(bot, ev["owner_id"], f"⏰ فعاليتك «{rich_html(ev['title'])}» تنتهي خلال أقل من ساعة. المشاركون: {cnt}")
         if ev["kind"] != "votes":   # تذكير للمشاركين (حتى 300)
             ps = await db.all("SELECT p.user_id FROM participants p JOIN users u ON u.user_id=p.user_id "
                               "WHERE p.event_id=? AND u.blocked_bot=0 AND u.banned=0 LIMIT 300", ev["id"])
             for p in ps:
-                await safe_send(bot, p["user_id"], f"⏰ الروليت «{esc(ev['title'])}» ينتهي خلال أقل من ساعة. حظاً موفقاً 🍀")
+                await safe_send(bot, p["user_id"], f"⏰ الروليت «{rich_html(ev['title'])}» ينتهي خلال أقل من ساعة. حظاً موفقاً 🍀")
                 await asyncio.sleep(0.05)
 
 
@@ -918,7 +919,7 @@ async def check_channels(bot, db):
             ok = False
         if not ok and ev["id"] not in _warned_comment:
             _warned_comment.add(ev["id"])
-            await safe_send(bot, ev["owner_id"], f"⚠️ البوت لم يعد مشرفاً بكروب التعليق في فعالية «{esc(ev['title'])}» "
+            await safe_send(bot, ev["owner_id"], f"⚠️ البوت لم يعد مشرفاً بكروب التعليق في فعالية «{rich_html(ev['title'])}» "
                                                  f"(#{ev['id']}). لن تُحتسب التعليقات حتى تعيده مشرفاً.")
         elif ok:
             _warned_comment.discard(ev["id"])
@@ -962,7 +963,7 @@ async def notify_join(bot, db, ev, uid, extra=""):
         return
     u = await user_row(db, uid)
     n = await db.val("SELECT COUNT(*) FROM participants WHERE event_id=?", ev["id"])
-    await safe_send(bot, ev["owner_id"], f"🔔 انضمام جديد للفعالية «{esc(ev['title'])}» (#{ev['id']})\n"
+    await safe_send(bot, ev["owner_id"], f"🔔 انضمام جديد للفعالية «{rich_html(ev['title'])}» (#{ev['id']})\n"
                                          f"👤 {open_link(u)}{extra}\n👥 المشاركون: {n}")
 
 
@@ -973,13 +974,13 @@ _entry_lock = asyncio.Lock()
 
 
 def promo_text(ev):
-    return esc(ev["promo_text"] or ev["title"])
+    return rich_html(ev["promo_text"] or ev["title"])
 
 
 def promo_markup(ev_id):
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
-    kb.button(text="🎡 شارك بالروليت", url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}")
+    kb.button(text="🎡 شارك بالروليت", url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}", style="success")
     return kb.as_markup()
 
 
@@ -1038,7 +1039,7 @@ async def remove_entry(bot, db, e):
     await audit(db, 0, "entry_removed", f"{e['event_id']}:{e['chat_id']}:{e['user_id']}")
     await safe_send(
         bot, e["user_id"],
-        f"⚠️ <b>حُذفت رسالة الفعالية</b> «{esc(ev['title'] if ev else '')}» من قناتك «{esc(e['title'] or '')}»، "
+        f"⚠️ <b>حُذفت رسالة الفعالية</b> «{rich_html(ev['title'] if ev else '')}» من قناتك «{esc(e['title'] or '')}»، "
         f"لذلك <b>أُزيلت مشاركتك</b> من الفعالية.\n\n"
         f"للعودة للروليت اضغط زر «🔄 إعادة الإرسال» بالأسفل.\n"
         f"⏳ أو يعيد البوت إرسال الرسالة في قناتك تلقائياً بعد 3 دقائق (بشرط أن يبقى مشرفاً بصلاحية النشر)، "
@@ -1115,7 +1116,7 @@ async def repost_removed(bot, db):
                          mid, rem["event_id"], rem["chat_id"])
         if mid:
             await safe_send(bot, rem["user_id"],
-                            f"📣 أعاد البوت نشر رسالة الفعالية «{esc(ev['title'])}» بقناتك «{esc(rem['title'] or '')}».\n"
+                            f"📣 أعاد البوت نشر رسالة الفعالية «{rich_html(ev['title'])}» بقناتك «{esc(rem['title'] or '')}».\n"
                             f"لتعود للمسابقة اضغط «🔄 إعادة الإرسال» (ولا تحذف الرسالة مرة ثانية).",
                             reply_markup=return_markup(rem["event_id"], rem["chat_id"]))
         await asyncio.sleep(0.05)
@@ -1243,7 +1244,7 @@ async def scheduler(bot, db):
                         kb.button(text="🎡 تدوير العجلة (تلقائي)", callback_data=f"evend:{e['id']}")
                         kb.adjust(2)
                         await safe_send(bot, e["owner_id"],
-                                        f"⏰ انتهى وقت «{esc(e['title'])}» (#{e['id']}).\nاختر طريقة تحديد الفائز:",
+                                        f"⏰ انتهى وقت «{rich_html(e['title'])}» (#{e['id']}).\nاختر طريقة تحديد الفائز:",
                                         reply_markup=kb.as_markup())
                     continue
                 await finish_event(bot, db, e["id"])

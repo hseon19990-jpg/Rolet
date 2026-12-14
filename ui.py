@@ -3,16 +3,91 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from i18n import t
 
 
+import json
+import re
+
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import InlineKeyboardButton
+
+import ctx
+
+# ───────────── أزرار ملونة + أيقونات مميزة (Bot API 9.4: style / icon_custom_emoji_id) ─────────────
+# style: primary = أزرق • success = أخضر • danger = أحمر
+MENU_LAYOUT = (
+    (("btn_new", "m:new", "success"),),
+    (("btn_events", "m:events", "primary"), ("btn_channels", "m:channels", "primary")),
+    (("btn_links", "m:links", "primary"), ("btn_wd", "m:wd", "success")),
+    (("btn_dir", "m:dir", "primary"),),
+    (("btn_me", "m:me", "success"), ("btn_share", "m:share", "primary")),
+    (("btn_rules", "m:rules", "primary"), ("btn_lang", "m:lang", "primary")),
+)
+
+
+def icon_id(key):
+    """معرّف الإيموجي المميز لزر معيّن (يُضبط من داخل البوت بالأمر /icon)."""
+    try:
+        return (json.loads(ctx.db.get("icons") or "{}") or {}).get(key) if ctx.db else None
+    except Exception:
+        return None
+
+
+def _drop_leading_emoji(text):
+    parts = text.split(" ", 1)
+    if len(parts) == 2 and not any(c.isalnum() for c in parts[0]):
+        return parts[1]
+    return text
+
+
+def sbtn(text, *, cb=None, url=None, style=None, icon_key=None):
+    """زر بلون وأيقونة مميزة. إن لم تُضبط أيقونة يبقى الإيموجي العادي بالنص."""
+    extra = {}
+    if style:
+        extra["style"] = style
+    ic = icon_id(icon_key) if icon_key else None
+    if ic:
+        extra["icon_custom_emoji_id"] = str(ic)
+        text = _drop_leading_emoji(text)   # الأيقونة تحلّ محل الإيموجي العادي حتى لا يتكرر
+    if url:
+        return InlineKeyboardButton(text=text, url=url, **extra)
+    return InlineKeyboardButton(text=text, callback_data=cb, **extra)
+
+
 def menu_kb(lang, admin=False):
     kb = InlineKeyboardBuilder()
-    for key, cb in (("btn_new", "m:new"), ("btn_events", "m:events"), ("btn_channels", "m:channels"),
-                    ("btn_links", "m:links"), ("btn_wd", "m:wd"), ("btn_dir", "m:dir"), ("btn_me", "m:me"), ("btn_share", "m:share"),
-                    ("btn_rules", "m:rules"), ("btn_lang", "m:lang")):
-        kb.button(text=t(lang, key), callback_data=cb)
+    for row in MENU_LAYOUT:
+        kb.row(*[sbtn(t(lang, key), cb=cb, style=st, icon_key=key) for key, cb, st in row])
     if admin:
-        kb.button(text=t(lang, "btn_admin"), callback_data="adm:home")
-    kb.adjust(2)
+        kb.row(sbtn(t(lang, "btn_admin"), cb="adm:home", style="primary", icon_key="btn_admin"))
     return kb.as_markup()
+
+
+def _strip_fancy(markup):
+    changed = False
+    for row in getattr(markup, "inline_keyboard", None) or []:
+        for b in row:
+            ex = getattr(b, "__pydantic_extra__", None) or {}
+            for k in ("style", "icon_custom_emoji_id"):
+                if k in ex:
+                    ex.pop(k)
+                    changed = True
+    return changed
+
+
+class StripFancyOnError(BaseRequestMiddleware):
+    """شبكة أمان: إن رفض تليجرام اللون أو الأيقونة لأي سبب، يعيد إرسال نفس الرسالة بدونهما
+    بدل أن يتعطل البوت."""
+
+    async def __call__(self, make_request, bot, method):
+        try:
+            return await make_request(bot, method)
+        except TelegramBadRequest as e:
+            msg = str(e).lower()
+            markup = getattr(method, "reply_markup", None)
+            if markup is not None and any(w in msg for w in ("icon", "style", "button", "emoji", "unknown field")):
+                if _strip_fancy(markup):
+                    return await make_request(bot, method)
+            raise
 
 
 def home_kb(lang):

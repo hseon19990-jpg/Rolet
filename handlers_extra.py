@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape as esc
 
 from aiogram import Bot, F, Router
-from aiogram.filters import StateFilter
+from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -16,6 +16,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import config
 import ctx
+from richtext import plain_text, rich_html
 from services import audit, now, safe_send, withdraw_user
 
 log = logging.getLogger("extra")
@@ -87,7 +88,7 @@ async def in_time(m: Message, state: FSMContext):
     kb.button(text="⏰ المجدولة", callback_data="sc:list")
     kb.button(text="🏠", callback_data="m:home")
     kb.adjust(2)
-    await m.answer(f"✅ انجدولت «{esc(data['title'])}» للنشر في {fmt_local(when)}.", reply_markup=kb.as_markup())
+    await m.answer(f"✅ انجدولت «{rich_html(data['title'])}» للنشر في {fmt_local(when)}.", reply_markup=kb.as_markup())
 
 
 class _Target:
@@ -119,7 +120,7 @@ async def run_due(bot, db):
             d = json.loads(row["data"])
             active = await db.val("SELECT COUNT(*) FROM events WHERE owner_id=? AND status='active'", uid)
             if active >= int(db.get("max_active_events")) and not ctx.is_admin(uid):
-                await safe_send(bot, uid, f"❌ ما انتشرت «{esc(d['title'])}»: وصلت لحد الفعاليات النشطة.")
+                await safe_send(bot, uid, f"❌ ما انتشرت «{rich_html(d['title'])}»: وصلت لحد الفعاليات النشطة.")
                 continue
             await publish_event(_Target(bot, uid), uid, _Data(d), bot)
         except Exception:
@@ -142,8 +143,8 @@ async def scheduled_view(cb):
     lines = ["⏰ <b>المجدولة</b>"]
     for r in rows:
         title = json.loads(r["data"]).get("title", "")
-        lines.append(f"• {esc(title)} — {fmt_local(r['publish_at'])}")
-        kb.button(text=f"🗑 {title[:20]}", callback_data=f"sc:del:{r['id']}")
+        lines.append(f"• {rich_html(title)} — {fmt_local(r['publish_at'])}")
+        kb.button(text=f"🗑 {plain_text(title)[:20]}", callback_data=f"sc:del:{r['id']}")
     if not rows:
         lines.append("ماكو شي مجدول.")
     kb.button(text="⬅️ رجوع", callback_data="m:events")
@@ -225,3 +226,53 @@ async def bl_del(cb: CallbackQuery):
     await ctx.db.run("DELETE FROM blocked WHERE owner_id=? AND user_id=?", cb.from_user.id, int(cb.data[7:]))
     await cb.answer("✅ انفك الحظر")
     await block_view(cb.message, cb.from_user.id)
+
+
+# ───── أيقونات الأزرار المميزة (للمالك) ─────
+ICON_KEYS = {"btn_new": "إنشاء فعالية", "btn_events": "فعالياتي", "btn_channels": "قنواتي", "btn_links": "روابطي ومكافآتي",
+             "btn_wd": "السحب", "btn_dir": "الأقسام والترتيب", "btn_me": "ملفي", "btn_share": "انشر البوت",
+             "btn_rules": "القواعد", "btn_lang": "اللغة", "btn_admin": "لوحة المالك"}
+
+
+@router.message(Command("emojiid"))
+async def cmd_emojiid(m: Message):
+    """أرسل /emojiid مع إيموجي مميز بنفس الرسالة (أو رد بها على رسالة فيها إيموجي مميز) ليعطيك معرّفاته."""
+    if not ctx.is_owner(m.from_user.id):
+        return
+    srcs = [m] + ([m.reply_to_message] if m.reply_to_message else [])
+    ids = []
+    for x in srcs:
+        for e in (x.entities or []) + (x.caption_entities or []):
+            if e.type == "custom_emoji" and e.custom_emoji_id not in ids:
+                ids.append(e.custom_emoji_id)
+    if not ids:
+        return await m.answer("أرسل <code>/emojiid</code> ومعها إيموجي مميز بنفس الرسالة، أو رد بالأمر على رسالة فيها إيموجي مميز.")
+    await m.answer("\n".join(f"<code>{i}</code>" for i in ids) + "\n\nاستعملها هكذا: <code>/icon btn_new المعرّف</code>")
+
+
+@router.message(Command("icon"))
+async def cmd_icon(m: Message, command: CommandObject):
+    """/icon  ← يعرض الأزرار • /icon btn_new 5368324170671202286 ← يضبط أيقونة • /icon btn_new - ← يحذفها"""
+    if not ctx.is_owner(m.from_user.id):
+        return
+    try:
+        cur = json.loads(ctx.db.get("icons") or "{}") or {}
+    except Exception:
+        cur = {}
+    args = (command.args or "").split()
+    if len(args) < 2:
+        lines = [f"<code>{k}</code> — {v}: {'✅ ' + cur[k] if cur.get(k) else '—'}" for k, v in ICON_KEYS.items()]
+        return await m.answer("🎨 <b>أيقونات الأزرار</b>\n\n" + "\n".join(lines) +
+                              "\n\n<code>/icon btn_new المعرّف</code> لضبط أيقونة\n<code>/icon btn_new -</code> لحذفها\n"
+                              "للحصول على المعرّف: <code>/emojiid</code> مع إيموجي مميز")
+    key, val = args[0], args[1]
+    if key not in ICON_KEYS:
+        return await m.answer("مفتاح غير معروف. أرسل /icon لعرض القائمة.")
+    if val == "-":
+        cur.pop(key, None)
+    elif val.isdigit():
+        cur[key] = val
+    else:
+        return await m.answer("المعرّف أرقام فقط.")
+    await ctx.db.set("icons", json.dumps(cur))
+    await m.answer("✅ تم. أرسل /start لترى النتيجة.")

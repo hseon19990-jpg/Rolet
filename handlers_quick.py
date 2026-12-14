@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import ctx
+from richtext import rich_html
 from handlers_events import (lang_of, publish_event, register_channel, resolve_group)
 from i18n import t
 from services import audit, refresh_post, reroll_winner, user_row, winner_markups
@@ -156,7 +157,7 @@ async def conditions_view(ev):
     kb.button(text="✏️ الوصف", callback_data=f"evdesc:{eid}")
     kb.button(text="⬅️ رجوع", callback_data=f"evm:{eid}")
     kb.adjust(2)
-    return (f"📌 <b>شروط «{esc(ev['title'])}»</b> (#{eid})\n"
+    return (f"📌 <b>شروط «{rich_html(ev['title'])}»</b> (#{eid})\n"
             "اضغط الشرط لتفعيله أو إلغائه. يتحدث المنشور مباشرة، ومن لا يستوفي الشروط لا يفوز بالسحب."), kb.as_markup()
 
 

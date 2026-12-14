@@ -12,6 +12,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, FSInputFile, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import ctx
+from richtext import rich_html
 from config import EDITABLE
 from services import sync_commands, audit, decide_payout, mention, now, owner_quality, safe_send, top_channels
 from ui import channel_url, resolve_channel, resolve_channel_loose, show
@@ -350,7 +351,7 @@ async def cmd_delmod(m: Message, command: CommandObject, bot: Bot):
 async def adm_ev(cb: CallbackQuery):
     rows = await ctx.db.all("SELECT id,kind,title,owner_id FROM events WHERE status='active' ORDER BY id DESC LIMIT 20")
     txt = "🎯 <b>الفعاليات النشطة</b>\n(للإلغاء: /cancel_event ID)\n\n" + (
-        "\n".join(f"#{r['id']} {'🎡' if r['kind'] == 'roulette' else '🏆'} {esc(r['title'])} • {r['owner_id']}" for r in rows) or "—")
+        "\n".join(f"#{r['id']} {'🎡' if r['kind'] == 'roulette' else '🏆'} {rich_html(r['title'])} • {r['owner_id']}" for r in rows) or "—")
     await show(cb, txt, back_kb())
     await cb.answer()
 
