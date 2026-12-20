@@ -88,17 +88,22 @@ class DB:
         self.conn.executescript(SCHEMA)
         for col in ("invite_bonus INTEGER DEFAULT 0", "featured INTEGER DEFAULT 0", "notify_owner INTEGER DEFAULT 1",
                     "promo_text TEXT", "min_members INTEGER DEFAULT 0", "max_channels INTEGER DEFAULT 10", "comment_url TEXT", "vote_url TEXT",
-                    "draw_mode TEXT DEFAULT 'auto'", "draw_notified INTEGER DEFAULT 0", "approve_mode INTEGER DEFAULT 0", "vote_goal INTEGER DEFAULT 0", "join_goal INTEGER DEFAULT 0", "verify INTEGER DEFAULT 1", "custom_desc TEXT"):  # ترقية قواعد قديمة
+                    "draw_mode TEXT DEFAULT 'auto'", "draw_notified INTEGER DEFAULT 0", "approve_mode INTEGER DEFAULT 0", "vote_goal INTEGER DEFAULT 0", "join_goal INTEGER DEFAULT 0", "verify INTEGER DEFAULT 1", "custom_desc TEXT", "need_username INTEGER DEFAULT 0"):  # ترقية قواعد قديمة
             try:
                 self.conn.execute(f"ALTER TABLE events ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass
         for stmt in ("ALTER TABLE candidates ADD COLUMN approved INTEGER DEFAULT 1",
-                     "ALTER TABLE referrals ADD COLUMN strat_ok INTEGER DEFAULT 1"):   # القديمة تبقى معتمدة (1)
+                     "ALTER TABLE referrals ADD COLUMN strat_ok INTEGER DEFAULT 1",
+                     "ALTER TABLE users ADD COLUMN verified_g INTEGER DEFAULT 0"):   # القديمة تبقى معتمدة (1)
             try:
                 self.conn.execute(stmt)
             except sqlite3.OperationalError:
                 pass
+        # فك الارتباط النهائي مع ستارت: تُعتمد كل الإحالات المعلّقة وتُحذف إعدادات الربط القديمة
+        self.conn.execute("UPDATE referrals SET strat_ok=1 WHERE strat_ok=0")
+        self.conn.execute("DELETE FROM settings WHERE key IN ('strat_link','strat_secret')")
+        self.conn.commit()
         # ترحيل القنوات المسجّلة سابقاً إلى جدول المشرفين
         self.conn.execute("INSERT OR IGNORE INTO channel_admins(chat_id,user_id,added_at) "
                           "SELECT chat_id,owner_id,added_at FROM channels WHERE owner_id IS NOT NULL")

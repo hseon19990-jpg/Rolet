@@ -16,32 +16,19 @@ import handlers_quick
 import handlers_user
 import handlers_userbot
 import userbot
+import webcaptcha
 from db import DB
 from middleware import GateMiddleware
 from ui import StripFancyOnError
-from services import comment_watcher, confirm_strat, entry_watcher, scheduler, sync_commands
+from services import comment_watcher, entry_watcher, scheduler, sync_commands
 
 
 async def start_web(bot):
-    """نقطة استقبال تأكيد ستارت: POST /strat/confirm  {user_id, secret}"""
-    import hmac
+    """خادم ويب: فحص (GET /) + صفحة التحقق عبر جوجل (/verify)."""
     from aiohttp import web
 
-    async def confirm(request):
-        try:
-            data = await request.json()
-            secret = ctx.db.get("strat_secret") or config.STRAT_SECRET   # الأولوية للمضبوط من داخل البوت
-            ok = bool(secret) and hmac.compare_digest(str(data.get("secret", "")), secret)
-            uid = int(data.get("user_id"))
-        except Exception:
-            return web.json_response({"ok": False}, status=400)
-        if not ok:
-            return web.json_response({"ok": False}, status=403)
-        changed = await confirm_strat(bot, ctx.db, uid)
-        return web.json_response({"ok": True, "changed": changed})
-
     app = web.Application()
-    app.router.add_post("/strat/confirm", confirm)
+    webcaptcha.register(app, bot)
     app.router.add_get("/", lambda r: web.Response(text="ok"))
     runner = web.AppRunner(app)
     await runner.setup()

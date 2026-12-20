@@ -14,9 +14,10 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 import ctx
 from richtext import plain_text, rich_html
 import userbot
+from webcaptcha import google_url, google_enabled
 from config import OWNER_IDS
 from i18n import t
-from services import (KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
+from services import (verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
                       now, owner_links, refresh_post, schedule_refresh, owner_quality, record_referral, finish_event, check_join_goal, resolve_source, retention_sample, safe_send,
                       on_left_chat, winner_link, top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
 from ui import gate_screen, home_kb, menu_kb, show
@@ -46,9 +47,7 @@ async def cmd_start(m: Message, command: CommandObject, bot: Bot):
     if is_new and payload:   # أول تفعيل للبوت فقط: يُحتسب لصاحب الرابط ولا يتغير بعدها
         src = await resolve_source(db, payload)
         if src:
-            # رابط إحالة (ref_) + ميزة ستارت مفعّلة: لا تُحتسب حتى يكمل المحال إحالته ببوت ستارت
-            need = payload.startswith("ref_") and bool(db.get("strat_link"))
-            await record_referral(db, u.id, src, need_strat=need)
+            await record_referral(db, u.id, src)
     await db.run("UPDATE users SET payload=? WHERE user_id=?", payload, u.id)
     await gate(m, u.id, bot)
 
@@ -79,6 +78,9 @@ async def send_captcha(target, uid, lang):
     kb = InlineKeyboardBuilder()
     for e in choices:
         kb.button(text=e, callback_data=f"cap:{e}")
+    g = google_url(uid, 0)
+    if g:
+        kb.button(text=t(lang, "btn_google"), url=g)
     kb.adjust(3)
     await target.answer(t(lang, "captcha", e=answer), reply_markup=kb.as_markup())
 
@@ -86,12 +88,17 @@ async def send_captcha(target, uid, lang):
 _EV_RETRY = {}   # uid -> زر الفعالية الأصلي ليُكمل بعد التحقق
 
 
-async def send_event_captcha(target, uid, lang, ev_id, retry_cb):
+async def send_event_captcha(target, uid, lang, ev_id, retry_cb, mode=1):
+    """mode=1: إيموجي فقط • mode=2: رابط جوجل فقط (يختاره منظّم الفعالية)."""
+    _EV_RETRY[uid] = (ev_id, retry_cb)
+    kb = InlineKeyboardBuilder()
+    if mode == 2 and google_enabled(ctx.db):
+        kb.button(text=t(lang, "btn_google"), url=google_url(uid, ev_id))
+        kb.adjust(1)
+        return await target.answer(t(lang, "captcha_g"), reply_markup=kb.as_markup())
     choices = random.sample(EMOJIS, 6)
     answer = random.choice(choices)
     await ctx.db.run("UPDATE users SET captcha_answer=? WHERE user_id=?", answer, uid)
-    _EV_RETRY[uid] = (ev_id, retry_cb)
-    kb = InlineKeyboardBuilder()
     for e in choices:
         kb.button(text=e, callback_data=f"ecap:{ev_id}:{e}")
     kb.adjust(3)
@@ -144,35 +151,11 @@ async def cap(cb: CallbackQuery, bot: Bot):
         await send_captcha(cb.message, uid, user["lang"])
 
 
-async def strat_step(target, uid, lang):
-    """يعرض رابط ستارت للمحال الجديد الذي دخل برابط إحالة ولم يُؤكد بعد. يرجع True إذا عُرض."""
-    db = ctx.db
-    link = db.get("strat_link")
-    if not link:
-        return False
-    pending = await db.val("SELECT 1 FROM referrals WHERE user_id=? AND strat_ok=0", uid)
-    if not pending:
-        return False
-    kb = InlineKeyboardBuilder()
-    kb.button(text="🚀 فعّل البوت الثاني", url=link)
-    kb.button(text="🔄 تحقق", callback_data="strat:chk")
-    kb.adjust(1)
-    await target.answer(
-        "🔗 <b>خطوة أخيرة لتُحتسب إحالة صديقك</b>\n\n"
-        "اضغط الزر وفعّل البوت الثاني، وأكمل خطواته (الاشتراك في قنواته والتحقق).\n"
-        "ما تُحتسب الإحالة لمن دعاك إلا بعد ما تُكمل هذي الخطوات هناك.\n\n"
-        "وبعد الإكمال يصلك تأكيد هنا تلقائياً.", reply_markup=kb.as_markup())
-    return True
-
-
-@router.callback_query(F.data == "strat:chk")
-async def strat_chk(cb: CallbackQuery):
-    done = await ctx.db.val("SELECT 1 FROM referrals WHERE user_id=? AND strat_ok=0", cb.from_user.id)
-    if done:
-        return await cb.answer("لم يصلني تأكيد بعد. أكمل خطوات البوت الثاني ثم اضغط تحقق.", show_alert=True)
-    await cb.answer("✅ أنت جاهز")
-    lang = await lang_of(cb.from_user.id)
-    await cb.message.answer(t(lang, "welcome"), reply_markup=menu_kb(lang, ctx.is_admin(cb.from_user.id)))
+@router.callback_query(F.data == "gcont")
+async def gcont(cb: CallbackQuery, bot: Bot):
+    """متابعة بعد التحقق عبر صفحة جوجل (كابتشا عامة)."""
+    await cb.answer()
+    await gate(cb.message, cb.from_user.id, bot)
 
 
 @router.callback_query(F.data == "m:wd")
@@ -240,8 +223,6 @@ async def wd_decide(cb: CallbackQuery, bot: Bot):
 
 
 async def route(target, uid, lang, payload):
-    if payload.startswith("ref_") and await strat_step(target, uid, lang):
-        return
     try:
         if payload.startswith("ev_"):
             parts = payload.split("_")
@@ -410,7 +391,7 @@ async def fails_screen(cb, ev, fails, retry_cb):
     kb.adjust(2)
     await cb.message.answer("\n".join(lines), reply_markup=kb.as_markup())
     if any(code == "captcha" for code, _ in fails):
-        await send_event_captcha(cb.message, cb.from_user.id, lang, ev["id"], retry_cb)
+        await send_event_captcha(cb.message, cb.from_user.id, lang, ev["id"], retry_cb, verify_mode(ctx.db, ev))
     await cb.answer()
 
 

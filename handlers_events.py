@@ -323,6 +323,26 @@ async def wch_add_msg(m: Message, state: FSMContext, bot: Bot):
 
 
 # ───────────── شروط الفعالية ─────────────
+VERIFY_LABEL = {0: "❌ بدون تحقق", 1: "😀 بالإيموجي", 2: "🌐 برابط جوجل"}
+VERIFY_SHORT = {0: "❌ بدون", 1: "😀 إيموجي", 2: "🌐 جوجل"}
+
+
+def _vm(v):
+    """يحوّل القيمة القديمة (True/False/0/1) إلى نوع تحقق 0/1/2."""
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return 1
+    return v if v in (0, 1, 2) else 1
+
+
+def _next_vm(m):
+    """يتنقل بين: إيموجي ← جوجل ← بدون ← إيموجي (جوجل يُتخطى إن لم يُضبط)."""
+    from webcaptcha import google_enabled
+    order = [1, 2, 0] if google_enabled(ctx.db) else [1, 0]
+    return order[(order.index(m) + 1) % len(order)] if m in order else 1
+
+
 async def show_conditions(target, state, edit=None):
     d = await state.get_data()
     await state.set_state(New.cond)
@@ -330,7 +350,8 @@ async def show_conditions(target, state, edit=None):
              f"{KIND_LABEL[d['kind']]} • 👑 {d['winners']} • ⏰ " + ("مفتوح" if d['hours'] > 24 * 365 else f"{d['hours']} ساعة")
              + ((f" • 🗳 {d['goal']} صوت" if d["kind"] == "votes" else f" • 👥 {d['goal']} منضم") if d.get("goal") else ""), "",
              "📌 <b>الشروط</b> (قنوات مالك البوت الإجبارية تُطبَّق تلقائياً على الجميع ولا يمكن إزالتها):",
-             f"🔐 التحقق (كابتشا): {'✅ مطلوب' if d.get('verify', True) else '❌ بدون تحقق'}",
+             f"🔐 التحقق: {VERIFY_LABEL[_vm(d.get('verify', 1))]}",
+             f"👤 يوزر إجباري للمشاركة/التصويت: {'✅ إجباري' if d.get('need_username') else '❌ غير إجباري'}",
              f"📺 الاشتراك بقناة الفعالية: {'✅ إجباري' if d.get('own', True) else '❌ غير إجباري'}",
              f"💎 بريميوم: {'✅' if d.get('premium') else '❌'}",
              f"💬 تعليق: {'✅' if (d.get('comment_chat') or d.get('comment_url')) else '❌'}",
@@ -343,11 +364,12 @@ async def show_conditions(target, state, edit=None):
     if d["kind"] == "chroulette":
         lines.append(f"👥 أقل أعضاء بالقناة: {d.get('min_members', 0)}")
     if ctx.is_owner(state.key.user_id):   # يظهر لمالك البوت فقط، وبالخاص
-        lines.insert(5, f"🎯 تحديد الفائز: {'يدوي' if d.get('draw_mode') == 'manual' else 'عشوائي'}")
+        lines.insert(6, f"🎯 تحديد الفائز: {'يدوي' if d.get('draw_mode') == 'manual' else 'عشوائي'}")
     B = InlineKeyboardButton
     kb = InlineKeyboardBuilder()
-    kb.row(B(text=f"🔐 التحقق: {'✅' if d.get('verify', True) else '❌'}", callback_data="c:ver"),
-           B(text=f"📺 قناة الفعالية: {'✅' if d.get('own', True) else '❌'}", callback_data="c:own"))
+    kb.row(B(text=f"🔐 التحقق: {VERIFY_SHORT[_vm(d.get('verify', 1))]}", callback_data="c:ver"),
+           B(text=f"👤 اليوزر: {'✅' if d.get('need_username') else '❌'}", callback_data="c:usr"))
+    kb.row(B(text=f"📺 قناة الفعالية: {'✅' if d.get('own', True) else '❌'}", callback_data="c:own"))
     chans = [B(text="📢 إضافة قناة", callback_data="c:chan")]
     if d.get("extra"):
         chans.append(B(text="🗑 إزالة قناة", callback_data="c:xdel"))
@@ -370,7 +392,11 @@ async def cb_cond(cb: CallbackQuery, state: FSMContext, bot: Bot):
         await cb.answer()
         return await cb.message.answer("تم الإلغاء.", reply_markup=home_kb(await lang_of(cb.from_user.id)))
     if act == "ver":
-        await state.update_data(verify=not d.get("verify", True))
+        await state.update_data(verify=_next_vm(_vm(d.get("verify", 1))))
+        await cb.answer("✅")
+        return await show_conditions(cb.message, state)
+    if act == "usr":
+        await state.update_data(need_username=not d.get("need_username"))
         await cb.answer("✅")
         return await show_conditions(cb.message, state)
     if act == "own":
@@ -616,14 +642,14 @@ async def publish_event(target, uid, state, bot):
         return await target.answer("❌ لازم تكون مشرفاً في قناة النشر.")
     eid = await db.insert(
         "INSERT INTO events(owner_id,kind,title,prize,winners,channel_id,created_at,end_at,need_premium,"
-        "comment_chat,comment_text,need_bot_url,invite_bonus,promo_text,min_members,max_channels,comment_url,vote_url,draw_mode,approve_mode,vote_goal,join_goal,verify,custom_desc) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "comment_chat,comment_text,need_bot_url,invite_bonus,promo_text,min_members,max_channels,comment_url,vote_url,draw_mode,approve_mode,vote_goal,join_goal,verify,custom_desc,need_username) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         uid, d["kind"], d["title"], d.get("prize"), d["winners"], d.get("channel"), now(),
         now() + int(d["hours"] * 3600), int(bool(d.get("premium"))), d.get("comment_chat"),
         d.get("comment_text"), d.get("bot_url"), int(d.get("invite", 0) or 0), d.get("promo"),
         int(d.get("min_members", 0)), int(ctx.db.get("chroulette_max_channels")), d.get("comment_url"), d.get("vote_url"),
         (d.get("draw_mode") or "auto") if ctx.is_owner(uid) else "auto", int(d.get("approve", 0)), (int(d.get("goal", 0) or 0) if d["kind"] == "votes" else 0), (int(d.get("goal", 0) or 0) if d["kind"] != "votes" else 0),
-        int(bool(d.get("verify", True))), d.get("custom_desc"))
+        _vm(d.get("verify", 1)), d.get("custom_desc"), int(bool(d.get("need_username"))))
     if d.get("own", True) and d.get("channel"):   # قناة الفعالية إجبارية افتراضياً (المنظّم يقدر يشيلها)
         try:
             och = await bot.get_chat(d["channel"])
@@ -713,7 +739,8 @@ async def manage_view(cb, ev):
             kb.button(text="🎯 اختيار يدوي", callback_data=f"evpick:{ev['id']}")
         kb.button(text="⏱ +1 ساعة", callback_data=f"evext:{ev['id']}:1")
         kb.button(text="⏱ +24 ساعة", callback_data=f"evext:{ev['id']}:24")
-        kb.button(text=f"🔐 التحقق: {'✅ مطلوب' if ev['verify'] else '❌ بدون'}", callback_data=f"evver:{ev['id']}")
+        kb.button(text=f"🔐 التحقق: {VERIFY_SHORT[_vm(ev['verify'])]}", callback_data=f"evver:{ev['id']}")
+        kb.button(text=f"👤 اليوزر: {'✅ إجباري' if ev['need_username'] else '❌'}", callback_data=f"evusr:{ev['id']}")
         kb.button(text="📌 الشروط", callback_data=f"evc:{ev['id']}")
         kb.button(text="✏️ الوصف", callback_data=f"evdesc:{ev['id']}")
         kb.button(text="📢 القنوات", callback_data=f"evmc:{ev['id']}")
@@ -732,10 +759,21 @@ async def ev_toggle_verify(cb: CallbackQuery, bot: Bot):
     ev = await owned_event(cb, int(cb.data[6:]))
     if not ev:
         return
-    await ctx.db.run("UPDATE events SET verify=1-COALESCE(verify,1) WHERE id=?", ev["id"])
+    await ctx.db.run("UPDATE events SET verify=? WHERE id=?", _next_vm(_vm(ev["verify"])), ev["id"])
     await audit(ctx.db, cb.from_user.id, "event_verify_toggle", ev["id"])
     ev = await ctx.db.one("SELECT * FROM events WHERE id=?", ev["id"])
     await refresh_post(bot, ctx.db, ev["id"], force=True)
+    await manage_view(cb, ev)
+
+
+@router.callback_query(F.data.startswith("evusr:"))
+async def ev_toggle_username(cb: CallbackQuery, bot: Bot):
+    ev = await owned_event(cb, int(cb.data[6:]))
+    if not ev:
+        return
+    await ctx.db.run("UPDATE events SET need_username=1-COALESCE(need_username,0) WHERE id=?", ev["id"])
+    await audit(ctx.db, cb.from_user.id, "event_username_toggle", ev["id"])
+    ev = await ctx.db.one("SELECT * FROM events WHERE id=?", ev["id"])
     await manage_view(cb, ev)
 
 

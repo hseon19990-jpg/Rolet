@@ -86,24 +86,15 @@ async def resolve_source(db, payload):
     return None
 
 
-async def record_referral(db, user_id, src, need_strat=False):
-    """يسجل الإحالة مرة وحدة فقط لكل مستخدم (user_id مفتاح أساسي) ويمنع الإحالة الذاتية.
-    need_strat=True: لا تُحتسب حتى يكمل المحال إحالته ببوت ستارت (strat_ok=0 إلى حين التأكيد)."""
+async def record_referral(db, user_id, src):
+    """يسجل الإحالة مرة وحدة فقط لكل مستخدم (user_id مفتاح أساسي) ويمنع الإحالة الذاتية."""
     owner, code, source, sid = src
     if owner == user_id:
         return False
     n = await db.run(
-        "INSERT OR IGNORE INTO referrals(user_id,owner_id,link_code,source,source_id,created_at,strat_ok) VALUES(?,?,?,?,?,?,?)",
-        user_id, owner, code, source, sid, now(), 0 if need_strat else 1)
+        "INSERT OR IGNORE INTO referrals(user_id,owner_id,link_code,source,source_id,created_at) VALUES(?,?,?,?,?,?)",
+        user_id, owner, code, source, sid, now())
     return n == 1
-
-
-async def confirm_strat(bot, db, user_id):
-    """يُستدعى عند وصول تأكيد من ستارت أن المحال أكمل الإحالة هناك. يرجع True إذا تغيّر شي."""
-    n = await db.run("UPDATE referrals SET strat_ok=1 WHERE user_id=? AND strat_ok=0", user_id)
-    if n:
-        await safe_send(bot, user_id, "✅ تم تأكيد إكمالك للإحالة في البوت الثاني. شكراً لك!")
-    return bool(n)
 
 
 def withdraw_amounts(db):
@@ -115,7 +106,7 @@ def withdraw_amounts(db):
 
 
 def _balance(c, uid, per):
-    earned = c.execute("SELECT COUNT(*) FROM referrals WHERE owner_id=? AND status='valid' AND strat_ok=1", (uid,)).fetchone()[0]
+    earned = c.execute("SELECT COUNT(*) FROM referrals WHERE owner_id=? AND status='valid'", (uid,)).fetchone()[0]
     used = c.execute("SELECT COALESCE(SUM(stars),0) FROM star_withdrawals WHERE user_id=? AND status IN ('pending','sent')",
                      (uid,)).fetchone()[0]
     return earned * per, used
@@ -166,7 +157,7 @@ async def validate_referrals(db, bot=None):
         await db.run("UPDATE referrals SET status='invalid' WHERE status='pending' AND created_at<=? AND user_id IN "
                      "(SELECT user_id FROM users WHERE verified=0)", cutoff)
     ready = [r["user_id"] for r in await db.all(
-        "SELECT r.user_id FROM referrals r JOIN users u ON u.user_id=r.user_id WHERE r.status='pending' AND r.strat_ok=1 "
+        "SELECT r.user_id FROM referrals r JOIN users u ON u.user_id=r.user_id WHERE r.status='pending' "
         "AND r.created_at<=? AND (u.verified=1 OR ?=0) AND u.banned=0 AND u.blocked_bot=0 ORDER BY r.created_at LIMIT 300",
         cutoff, 1 if need_captcha else 0)]
     if not ready:
@@ -309,6 +300,15 @@ async def mandatory_list(db, ev=None):
     return rows
 
 
+def verify_mode(db, ev):
+    """نوع تحقق الفعالية: 0 بدون، 1 إيموجي، 2 رابط جوجل (يرجع للإيموجي إن لم يُضبط جوجل)."""
+    m = int(ev.get("verify", 1) or 0)
+    if m >= 2:
+        from webcaptcha import google_enabled
+        return 2 if google_enabled(db) else 1
+    return m
+
+
 async def check_user(bot, db, ev, user_id):
     """يرجع قائمة الشروط الناقصة [(code, data)]؛ فارغة = مؤهل.
     المالك والمشرفون: يتجاوزون الكابتشا واليوزر والصورة تلقائياً،
@@ -327,7 +327,10 @@ async def check_user(bot, db, ev, user_id):
 
     fails = []
     # التحقق (كابتشا) اختياري لكل فعالية: يقرره منظّمها (events.verify). إن طُلب فهو على الجميع بمن فيهم المشرفون
-    if ev.get("verify", 1) and not u["verified"]:
+    vmode = verify_mode(db, ev)
+    if vmode == 1 and not u["verified"]:
+        fails.append(("captcha", None))
+    elif vmode == 2 and not u["verified_g"]:
         fails.append(("captcha", None))
     for ch in await mandatory_list(db, ev):
         if await is_member(bot, ch["chat_id"], user_id) is False:
@@ -347,7 +350,7 @@ async def check_user(bot, db, ev, user_id):
     if ev["vote_url"] and not await db.val(
             "SELECT 1 FROM vote_confirms WHERE event_id=? AND user_id=?", ev["id"], user_id):
         fails.append(("voteconfirm", ev["vote_url"]))
-    if db.get("require_username") == "1" and not u["username"] and not is_adm:
+    if (ev.get("need_username") or db.get("require_username") == "1") and not u["username"] and not is_adm:
         fails.append(("username", None))
     if db.get("require_photo") == "1" and not is_adm:
         try:

@@ -380,9 +380,10 @@ async def adm_set(cb: CallbackQuery):
     lines += [f"<code>{k}</code> = {ctx.db.get(k)}" for k in EDITABLE]
     kb = InlineKeyboardBuilder()
     if owner_only(cb.from_user.id):
-        kb.button(text="🔗 رابط البوت الثاني (ستارت)", callback_data="cfg:strat_link")
         kb.button(text="⭐ نقاط كل إحالة", callback_data="cfg:points_per_ref")
-        kb.button(text="🔑 سر الربط مع ستارت", callback_data="cfg:strat_secret")
+        kb.button(text="🌐 رابط موقع البوت (للتحقق عبر جوجل)", callback_data="cfg:public_url")
+        kb.button(text="🔑 مفتاح الموقع reCAPTCHA", callback_data="cfg:recaptcha_site")
+        kb.button(text="🔐 المفتاح السري reCAPTCHA", callback_data="cfg:recaptcha_secret")
     kb.button(text="⬅️", callback_data="adm:home")
     kb.adjust(1)
     await show(cb, "\n".join(lines), kb.as_markup())
@@ -390,8 +391,9 @@ async def adm_set(cb: CallbackQuery):
 
 
 _CFG_ASK = {
-    "strat_link": "🔗 أرسل رابط إحالة حسابك الثاني في بوت ستارت (مثال: https://t.me/البوت?start=...).\nأرسل - لإيقاف الميزة.",
-    "strat_secret": "🔑 أرسل سراً (نصاً طويلاً بلا مسافات) لربط روليت بستارت. استخدم نفس السر في أمر ستارت /rolet_link.",
+    "public_url": "🌐 أرسل رابط موقع البوت العام (دومين Railway)، مثال: https://اسم-مشروعك.up.railway.app\nأرسل - لإيقاف التحقق عبر جوجل.",
+    "recaptcha_site": "🔑 أرسل مفتاح الموقع (Site key) من reCAPTCHA v2 (خانة «أنا لست روبوتاً»).\nأرسل - لإيقافه.",
+    "recaptcha_secret": "🔐 أرسل المفتاح السري (Secret key) من reCAPTCHA v2. سأحذف رسالتك بعد الحفظ.\nأرسل - لإيقافه.",
     "points_per_ref": "⭐ أرسل عدد النقاط التي يستلمها المحيل عن كل إحالة مؤكدة (رقم صحيح، مثلاً 1).\nالنجمة = نقطة دائماً.",
 }
 
@@ -404,7 +406,7 @@ async def cfg_start(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     await state.set_state(OwnerCfg.wait)
     await state.update_data(cfg_key=key)
-    await cb.message.answer(f"{_CFG_ASK[key]}\n\nالقيمة الحالية: {('مضبوط' if ctx.db.get(key) else '—') if key == 'strat_secret' else (ctx.db.get(key) or '—')}\n/cancel للإلغاء")
+    await cb.message.answer(f"{_CFG_ASK[key]}\n\nالقيمة الحالية: {('مضبوط' if ctx.db.get(key) else '—') if key == 'recaptcha_secret' else (ctx.db.get(key) or '—')}\n/cancel للإلغاء")
     await cb.answer()
 
 
@@ -414,26 +416,27 @@ async def cfg_save(m: Message, state: FSMContext):
     val = m.text.strip()
     if not owner_only(m.from_user.id) or key not in _CFG_ASK:
         return await state.clear()
-    if key == "strat_link":
+    if key == "public_url":
         if val == "-":
             val = ""
-        elif not (val.startswith("https://t.me/") or val.startswith("http://t.me/")):
-            return await m.answer("❌ لازم يكون رابط يبدأ بـ https://t.me/ . جرّب مرة ثانية.")
-    elif key == "strat_secret":
-        if len(val) < 8 or " " in val:
-            return await m.answer("❌ السر لازم 8 أحرف على الأقل وبلا مسافات.")
-    else:
-        if not val.isdigit() or int(val) < 1:
-            return await m.answer("❌ أرسل رقماً صحيحاً أكبر من صفر.")
+        elif not val.startswith("https://"):
+            return await m.answer("❌ لازم يكون رابط يبدأ بـ https:// . جرّب مرة ثانية.")
+    elif key in ("recaptcha_site", "recaptcha_secret"):
+        if val == "-":
+            val = ""
+        elif len(val) < 20 or " " in val:
+            return await m.answer("❌ المفتاح غير صحيح (بلا مسافات). جرّب مرة ثانية.")
+    elif not val.isdigit() or int(val) < 1:
+        return await m.answer("❌ أرسل رقماً صحيحاً أكبر من صفر.")
     await ctx.db.set(key, val)
-    await audit(ctx.db, m.from_user.id, "set", f"{key}={val}")
+    await audit(ctx.db, m.from_user.id, "set", f"{key}={'***' if key == 'recaptcha_secret' else val}")
     await state.clear()
-    if key == "strat_secret":
+    if key == "recaptcha_secret":
         try:
             await m.delete()
         except Exception:
             pass
-        return await m.answer("✅ تم حفظ السر (حذفت رسالتك لأنها تحتوي السر).")
+        return await m.answer("✅ تم حفظ المفتاح السري (حذفت رسالتك لأنها تحتوي المفتاح).")
     await m.answer(f"✅ تم الحفظ: {key} = {val or 'مطفأ'}")
 
 

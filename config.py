@@ -13,8 +13,6 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 # ايدي المالك/المالكين (مفصولة بفاصلة)
 OWNER_IDS = _ids(os.getenv("ADMIN_IDS", ""))
 # على Railway اربط Volume على المسار /data حتى ما تضيع البيانات
-# سر مشترك مع بوت ستارت لتأكيد إكمال الإحالة هناك (ضع نفس القيمة بالبوتين)
-STRAT_SECRET = os.getenv("STRAT_SECRET", "").strip()
 # من my.telegram.org — لربط حساب المالك (فحص التعليقات)
 API_ID = int(os.getenv("API_ID", "0").strip() or 0)
 API_HASH = os.getenv("API_HASH", "").strip()
@@ -47,13 +45,14 @@ DEFAULTS = {
     "vote_min_age": "10",      # دقائق لازم تمر على دخول الحساب للبوت قبل ما يصوّت
     "burst_limit": "40",       # عدد إحالات بـ10 دقائق لنفس المنظّم يعتبر رشق مشبوه
     "weekly_post": "1",        # نشر أفضل المنظّمين أسبوعياً بقناتك الإجبارية
-    "strat_link": "",          # رابط إحالة حسابك الثاني ببوت ستارت (يظهر للمحال الجديد). فارغ = الميزة مطفأة
     "withdraw_amounts": "50,100,150,250",   # مبالغ السحب بالنجوم المتاحة للعضو (النجمة = نقطة)
-    "strat_secret": "",        # سر الربط مع ستارت (يُضبط من زر بالإعدادات، لا يُعرض)
+    "public_url": "",          # رابط موقع البوت العام (دومين Railway) لصفحة التحقق عبر جوجل
+    "recaptcha_site": "",      # مفتاح الموقع reCAPTCHA v2
+    "recaptcha_secret": "",    # المفتاح السري reCAPTCHA v2 (يُضبط من زر، لا يُعرض)
     "points_per_ref": "1",     # نقاط المحيل عن كل إحالة مؤكدة
     "icons": "{}",             # أيقونات الأزرار المميزة {مفتاح_الزر: custom_emoji_id} (تُضبط بالأمر /icon)
     "last_backup": "0",
     "last_weekly": "0",
     "last_digest": "0",
 }
-EDITABLE = [k for k in DEFAULTS if not k.startswith("last_") and k not in ("strat_secret", "icons")]
+EDITABLE = [k for k in DEFAULTS if not k.startswith("last_") and k not in ("recaptcha_secret", "icons")]
