@@ -276,21 +276,11 @@ async def m_rules(cb: CallbackQuery):
     await cb.answer()
 
 
-@router.callback_query(F.data == "m:lang")
-async def m_lang(cb: CallbackQuery):
-    lang = await lang_of(cb.from_user.id)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="العربية", callback_data="lang:ar")
-    kb.button(text="English", callback_data="lang:en")
-    await show(cb, t(lang, "pick_lang"), kb.as_markup())
-    await cb.answer()
-
-
-@router.callback_query(F.data.startswith("lang:"))
+@router.callback_query(F.data.in_({"m:lang", "lang:ar", "lang:en"}))
 async def set_lang(cb: CallbackQuery):
-    lang = cb.data[5:] if cb.data[5:] in ("ar", "en") else "ar"
-    await ctx.db.run("UPDATE users SET lang=? WHERE user_id=?", lang, cb.from_user.id)
-    await show(cb, t(lang, "lang_set") + "\n\n" + t(lang, "welcome"), menu_kb(lang, ctx.is_admin(cb.from_user.id)))
+    """الواجهة عربية فقط: أي زر لغة قديم يرجع للقائمة بالعربية."""
+    await ctx.db.run("UPDATE users SET lang='ar' WHERE user_id=?", cb.from_user.id)
+    await show(cb, t("ar", "welcome"), menu_kb("ar", ctx.is_admin(cb.from_user.id)))
     await cb.answer()
 
 

@@ -103,6 +103,7 @@ class DB:
             except sqlite3.OperationalError:
                 pass
         # فك الارتباط النهائي مع ستارت: تُعتمد كل الإحالات المعلّقة وتُحذف إعدادات الربط القديمة
+        self.conn.execute("UPDATE users SET lang='ar' WHERE lang IS NOT 'ar'")
         self.conn.execute("UPDATE referrals SET strat_ok=1 WHERE strat_ok=0")
         self.conn.execute("DELETE FROM settings WHERE key IN ('strat_link','strat_secret')")
         self.conn.commit()
@@ -178,7 +179,7 @@ class DB:
     async def touch_user(self, u):
         """يسجل/يحدّث المستخدم. يرجع True إذا هو جديد (أول تفعيل للبوت)."""
         code = getattr(u, "language_code", None) or "ar"
-        lang = "ar" if code.startswith("ar") else "en"
+        lang = "ar"   # الواجهة عربية بالكامل لكل المستخدمين
         t = int(time.time())
         premium = int(bool(getattr(u, "is_premium", False)))
 

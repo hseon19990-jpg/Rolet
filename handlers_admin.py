@@ -50,7 +50,7 @@ def admin_kb():
     kb = InlineKeyboardBuilder()
     for text, cb in (("📊 الإحصائيات", "adm:stats"), ("💰 طلبات الصرف", "adm:pay"), ("🏆 الأكثر جلباً", "adm:top"),
                      ("📢 القنوات الإجبارية", "adm:mand"), ("🚩 البلاغات", "adm:rep"), ("🎯 الفعاليات النشطة", "adm:ev"),
-                     ("⚙️ الإعدادات", "adm:set"), ("📤 تصدير CSV", "adm:csv"), ("🗄 نسخة احتياطية", "adm:bk"),
+                     ("⚙️ الإعدادات", "adm:set"), ("📤 تصدير البيانات (ملف)", "adm:csv"), ("🗄 نسخة احتياطية", "adm:bk"),
                      ("📣 إذاعة", "adm:bc"), ("📖 الأوامر", "adm:help"), ("🏠", "m:home")):
         kb.button(text=text, callback_data=cb)
     kb.adjust(2)
@@ -382,8 +382,8 @@ async def adm_set(cb: CallbackQuery):
     if owner_only(cb.from_user.id):
         kb.button(text="⭐ نقاط كل إحالة", callback_data="cfg:points_per_ref")
         kb.button(text="🌐 رابط موقع البوت (للتحقق عبر جوجل)", callback_data="cfg:public_url")
-        kb.button(text="🔑 مفتاح الموقع reCAPTCHA", callback_data="cfg:recaptcha_site")
-        kb.button(text="🔐 المفتاح السري reCAPTCHA", callback_data="cfg:recaptcha_secret")
+        kb.button(text="🔑 مفتاح موقع كابتشا جوجل", callback_data="cfg:recaptcha_site")
+        kb.button(text="🔐 المفتاح السري لكابتشا جوجل", callback_data="cfg:recaptcha_secret")
     kb.button(text="⬅️", callback_data="adm:home")
     kb.adjust(1)
     await show(cb, "\n".join(lines), kb.as_markup())
@@ -391,9 +391,9 @@ async def adm_set(cb: CallbackQuery):
 
 
 _CFG_ASK = {
-    "public_url": "🌐 أرسل رابط موقع البوت العام (دومين Railway)، مثال: https://اسم-مشروعك.up.railway.app\nأرسل - لإيقاف التحقق عبر جوجل.",
-    "recaptcha_site": "🔑 أرسل مفتاح الموقع (Site key) من reCAPTCHA v2 (خانة «أنا لست روبوتاً»).\nأرسل - لإيقافه.",
-    "recaptcha_secret": "🔐 أرسل المفتاح السري (Secret key) من reCAPTCHA v2. سأحذف رسالتك بعد الحفظ.\nأرسل - لإيقافه.",
+    "public_url": "🌐 أرسل رابط موقع البوت العام (دومين استضافتك)، مثال: https://اسم-مشروعك.up.railway.app\nأرسل - لإيقاف التحقق عبر جوجل.",
+    "recaptcha_site": "🔑 أرسل مفتاح الموقع من كابتشا جوجل (النوع v2، خانة «أنا لست روبوتاً»).\nأرسل - لإيقافه.",
+    "recaptcha_secret": "🔐 أرسل المفتاح السري من كابتشا جوجل (النوع v2). سأحذف رسالتك بعد الحفظ.\nأرسل - لإيقافه.",
     "points_per_ref": "⭐ أرسل عدد النقاط التي يستلمها المحيل عن كل إحالة مؤكدة (رقم صحيح، مثلاً 1).\nالنجمة = نقطة دائماً.",
 }
 
@@ -521,7 +521,6 @@ BC_STOP = set()   # ايديات المالكين الذين ضغطوا «إيق
 AUDIENCES = {
     "all": ("👥 كل من استخدم البوت", "banned=0 AND blocked_bot=0", []),
     "ar": ("🇸🇦 العربية فقط", "banned=0 AND blocked_bot=0 AND lang='ar'", []),
-    "en": ("🇬🇧 الإنجليزية فقط", "banned=0 AND blocked_bot=0 AND lang='en'", []),
     "org": ("🎯 منظّمو الفعاليات فقط", "banned=0 AND blocked_bot=0 AND user_id IN (SELECT DISTINCT owner_id FROM events)", []),
     "act": ("🔥 النشطون آخر 7 أيام", "banned=0 AND blocked_bot=0 AND last_seen>=?", "week"),
 }

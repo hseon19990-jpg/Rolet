@@ -26,7 +26,7 @@ async def cmd_userbot(m: Message, state: FSMContext):
     if not ctx.is_owner(m.from_user.id):
         return
     if not userbot.configured():
-        return await m.answer("❌ أضف المتغيرين API_ID و API_HASH في Railway ثم أعد التشغيل.")
+        return await m.answer("❌ أضف المتغيرين API_ID و API_HASH في الاستضافة ثم أعد التشغيل.")
     if userbot.ready():
         return await m.answer("✅ الحساب مربوط. لفصله: /userbot_off")
     await state.set_state(Login.phone)

@@ -59,7 +59,7 @@ _PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 .c{background:#fff;border-radius:16px;padding:24px;max-width:340px;width:90%%;text-align:center;box-shadow:0 2px 12px #0002}
 h2{margin:0 0 8px}p{color:#555}a.b{display:inline-block;margin-top:14px;background:#2481cc;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px}
 #w{display:flex;justify-content:center;margin-top:14px}#m{margin-top:10px;color:#c0392b}</style>
-<script src="https://www.google.com/recaptcha/api.js" async defer></script></head><body><div class="c">
+<script src="https://www.google.com/recaptcha/api.js?hl=ar" async defer></script></head><body><div class="c">
 <h2>🔐 التحقق</h2><p>اضغط المربع للتأكد أنك لست روبوتاً، وحرّك/اختر الصور إن طُلب منك.</p>
 <div id="w"><div class="g-recaptcha" data-sitekey="%(site)s" data-callback="ok"></div></div><div id="m"></div>
 <div id="d" style="display:none"><h2>✅ تم التحقق</h2><p>ارجع الآن إلى البوت وسيُقبل حسابك.</p>

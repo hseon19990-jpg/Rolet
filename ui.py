@@ -20,7 +20,7 @@ MENU_LAYOUT = (
     (("btn_links", "m:links", "primary"), ("btn_wd", "m:wd", "success")),
     (("btn_dir", "m:dir", "primary"),),
     (("btn_me", "m:me", "success"), ("btn_share", "m:share", "primary")),
-    (("btn_rules", "m:rules", "primary"), ("btn_lang", "m:lang", "primary")),
+    (("btn_rules", "m:rules", "primary"),),
 )
 
 
