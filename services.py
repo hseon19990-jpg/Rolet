@@ -452,12 +452,94 @@ def post_markup(ev):
     if ev["kind"] != "votes":
         kb.button(text="🎡 شارك الآن", url=link, style="success")
     else:
-        kb.button(text="🙋 سجّل كمتسابق", url=link, style="success")
-        kb.button(text="🗳 صوّت", url=link, style="primary")
-        kb.button(text="📊 الترتيب", callback_data=f"rank:{ev['id']}")
+        kb.button(text="🙋 المشاركة في المسابقة", url=link, style="success")
+        kb.button(text="📊 إحصائيات المسابقة", callback_data=f"evstat:{ev['id']}", style="primary")
     kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}", style="primary")
-    kb.adjust(2)
+    kb.adjust(1 if ev["kind"] == "votes" else 2)
     return kb.as_markup()
+
+
+# ───────────── منشور لكل متسابق داخل قناة المسابقة ─────────────
+def cand_vote_link(ev_id, cid):
+    import ctx
+    return f"https://t.me/{ctx.bot_username}?start=v_{ev_id}_{cid}"
+
+
+def cand_markup(ev_id, cid, votes):
+    """❤️ عدد الأصوات (يفتح البوت للتصويت) + نسخ كود/رابط المتسابق."""
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    link = cand_vote_link(ev_id, cid)
+    kb = InlineKeyboardBuilder()
+    kb.button(text=f"❤️ {votes}", url=link, style="success")
+    try:
+        from aiogram.types import CopyTextButton
+        kb.button(text="📋 انسخ كود المتسابق", copy_text=CopyTextButton(text=link))
+    except Exception:
+        pass
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+async def post_candidate(bot, db, ev, cid):
+    """ينشر باسم المتسابق منشوراً في قناة المسابقة (مرة واحدة فقط لكل متسابق)."""
+    if not ev["channel_id"]:
+        return
+    if not await db.run("UPDATE candidates SET post_mid=-1 WHERE id=? AND approved=1 AND post_mid IS NULL", cid):
+        return   # منشور سابقاً/قيد النشر، أو غير معتمد بعد
+    c = await db.one("SELECT * FROM candidates WHERE id=?", cid)
+    votes = await db.val("SELECT COUNT(*) FROM votes WHERE candidate_id=?", cid)
+    try:
+        m = await bot.send_message(ev["channel_id"], f"🏆 المتسابق: <b>{esc(c['name'])}</b>",
+                                   reply_markup=cand_markup(ev["id"], cid, votes))
+    except Exception as e:
+        log.info("post_candidate failed: %s", e)
+        await db.run("UPDATE candidates SET post_mid=NULL WHERE id=?", cid)
+        return
+    await db.run("UPDATE candidates SET post_mid=? WHERE id=?", m.message_id, cid)
+
+
+async def refresh_cand_post(bot, db, cid):
+    c = await db.one("SELECT * FROM candidates WHERE id=?", cid)
+    if not c or not c["post_mid"] or c["post_mid"] < 0:
+        return
+    ev = await db.one("SELECT * FROM events WHERE id=?", c["event_id"])
+    if not ev or not ev["channel_id"]:
+        return
+    votes = await db.val("SELECT COUNT(*) FROM votes WHERE candidate_id=?", cid)
+    for attempt in range(3):
+        try:
+            await bot.edit_message_reply_markup(chat_id=ev["channel_id"], message_id=c["post_mid"],
+                                                reply_markup=cand_markup(ev["id"], cid, votes))
+            return
+        except Exception as e:
+            wait = getattr(e, "retry_after", None)
+            if wait and attempt < 2:
+                await _aio.sleep(min(int(wait) + 1, 30))
+                continue
+            if "not modified" not in str(e):
+                log.info("refresh_cand_post failed: %s", e)
+            return
+
+
+_cand_pending = {}
+
+
+def schedule_cand_refresh(bot, db, cid, delay=2.0):
+    """يحدّث عدّاد ❤️ بمنشور المتسابق (يجمع التغييرات المتقاربة بتحديث واحد)."""
+    if cid in _cand_pending:
+        return
+
+    async def _run():
+        try:
+            await _aio.sleep(delay)
+        finally:
+            _cand_pending.pop(cid, None)
+        try:
+            await refresh_cand_post(bot, db, cid)
+        except Exception:
+            log.exception("schedule_cand_refresh failed")
+
+    _cand_pending[cid] = _aio.create_task(_run())
 
 
 async def refresh_post(bot, db, ev_id, force=False):
@@ -530,6 +612,11 @@ def schedule_refresh(bot, db, ev_id, delay=1.0):
 # ───────────── سحب من ألغى شرطاً بعد انضمامه ─────────────
 async def withdraw_user(bot, db, ev, uid, reason, notify=True):
     """يزيل المستخدم من فعالية نشطة (مشاركة/قنوات/ترشيح/أصوات) ويبلغه. يرجع True إذا أُزيل شيء."""
+    my_posts = [r["post_mid"] for r in await db.all(
+        "SELECT post_mid FROM candidates WHERE event_id=? AND user_id=?", ev["id"], uid)]
+    voted_for = [r["candidate_id"] for r in await db.all(
+        "SELECT candidate_id FROM votes WHERE event_id=? AND voter_id=?", ev["id"], uid)]
+
     def fn(c):
         key = (ev["id"], uid)
         n = c.execute("DELETE FROM participants WHERE event_id=? AND user_id=?", key).rowcount
@@ -543,6 +630,14 @@ async def withdraw_user(bot, db, ev, uid, reason, notify=True):
 
     if not await db.tx(fn):
         return False
+    for mid in my_posts:   # يُحذف منشور المتسابق من القناة، وتتحدث عدّادات من كان صوّت لهم
+        if mid and mid > 0 and ev["channel_id"]:
+            try:
+                await bot.delete_message(ev["channel_id"], mid)
+            except Exception:
+                pass
+    for cid in voted_for:
+        schedule_cand_refresh(bot, db, cid)
     schedule_refresh(bot, db, ev["id"])
     await audit(db, 0, "withdrawn", f"{ev['id']}:{uid}:{reason}")
     if notify:

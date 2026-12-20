@@ -17,7 +17,7 @@ import userbot
 from webcaptcha import google_url, google_enabled
 from config import OWNER_IDS
 from i18n import t
-from services import (verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
+from services import (post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
                       now, owner_links, refresh_post, schedule_refresh, owner_quality, record_referral, finish_event, check_join_goal, resolve_source, retention_sample, safe_send,
                       on_left_chat, winner_link, top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
 from ui import gate_screen, home_kb, menu_kb, show
@@ -409,9 +409,42 @@ async def load_active(cb, ev_id):
 
 @router.callback_query(F.data.startswith("join:"))
 async def join(cb: CallbackQuery, bot: Bot):
+    """يتأكد من الشروط ثم يسأل: هل تريد الانضمام؟ (الانضمام الفعلي عند التأكيد)."""
     db = ctx.db
     await db.touch_user(cb.from_user)
     ev_id = int(cb.data[5:])
+    ev, lang = await load_active(cb, ev_id)
+    if not ev:
+        return
+    if ev["kind"] != "roulette":
+        return await cb.answer("استخدم زر «شارك بقناتي».", show_alert=True)
+    fails = await check_user(bot, db, ev, cb.from_user.id)
+    if fails:
+        return await fails_screen(cb, ev, fails, cb.data)
+    if await db.val("SELECT 1 FROM participants WHERE event_id=? AND user_id=?", ev_id, cb.from_user.id):
+        return await cb.answer(t(lang, "already"), show_alert=True)
+    u = cb.from_user
+    name = f"@{u.username}" if u.username else (u.first_name or str(u.id))
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ نعم، انضم", callback_data=f"joinok:{ev_id}")
+    kb.button(text="❌ لا", callback_data="joinno")
+    kb.adjust(2)
+    await cb.message.answer(f"🎡 هل تريد الانضمام إلى «{rich_html(ev['title'])}»؟\n\nسيتم تسجيلك باسم: <b>{esc(name)}</b>",
+                            reply_markup=kb.as_markup())
+    await cb.answer()
+
+
+@router.callback_query(F.data == "joinno")
+async def join_no(cb: CallbackQuery):
+    await cb.message.answer("تم الإلغاء، لم يتم تسجيلك.")
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("joinok:"))
+async def join_ok(cb: CallbackQuery, bot: Bot):
+    db = ctx.db
+    await db.touch_user(cb.from_user)
+    ev_id = int(cb.data[7:])
     ev, lang = await load_active(cb, ev_id)
     if not ev:
         return
@@ -456,15 +489,8 @@ async def ch_join(cb: CallbackQuery, bot: Bot):
         return
     if ev["kind"] != "roulette":
         return await cb.answer("غير متاح.", show_alert=True)
-    if await check_user(bot, db, ev, cb.from_user.id):   # شروط ناقصة (كابتشا/اشتراك...): نفتح البوت لإكمالها
-        return await cb.answer(url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}")
-    n = await db.run("INSERT OR IGNORE INTO participants(event_id,user_id,joined_at) VALUES(?,?,?)",
-                     ev_id, cb.from_user.id, now())
-    await cb.answer(t(lang, "joined" if n else "already"), show_alert=True)
-    if n:
-        schedule_refresh(bot, db, ev_id)
-        await notify_join(bot, db, ev, cb.from_user.id)
-        await check_join_goal(bot, db, ev_id)
+    # الانضمام يتم دائماً داخل البوت (تحقق/اشتراك ثم تأكيد الانضمام)
+    return await cb.answer(url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}")
 
 
 @router.callback_query(F.data.startswith("chl:"))
@@ -567,9 +593,30 @@ async def cand(cb: CallbackQuery, bot: Bot, state: FSMContext):
         return await finish_candidate(bot, cb.message, cb.from_user, ev, lang, None, cb)
     await state.set_state(CandName.name)
     await state.update_data(cand_ev=ev_id)
+    u = cb.from_user
+    default = f"@{u.username}" if u.username else (u.first_name or str(u.id))
     kb = InlineKeyboardBuilder()
-    kb.button(text="استخدم اسم حسابي", callback_data="cname:auto")
-    await cb.message.answer("✍️ اكتب اسمك الذي سيظهر في المسابقة (حتى 40 حرفاً):", reply_markup=kb.as_markup())
+    kb.button(text="✅ نعم، انضم باسمي", callback_data="cname:auto")
+    kb.button(text="✍️ باسم آخر", callback_data="cname:own")
+    kb.button(text="❌ لا", callback_data="cname:no")
+    kb.adjust(1)
+    await cb.message.answer(f"🙋 هل تريد الانضمام إلى مسابقة «{rich_html(ev['title'])}»؟\n\n"
+                            f"سيظهر اسمك في القناة هكذا: <b>{esc(default)}</b>\n"
+                            "بعد التأكيد ينشر البوت منشوراً باسمك في القناة ليصوّت لك الناس.",
+                            reply_markup=kb.as_markup())
+    await cb.answer()
+
+
+@router.callback_query(StateFilter(CandName.name), F.data == "cname:own")
+async def cand_name_own(cb: CallbackQuery):
+    await cb.message.answer("✍️ اكتب الاسم الذي تريده (حتى 40 حرفاً):")
+    await cb.answer()
+
+
+@router.callback_query(StateFilter(CandName.name), F.data == "cname:no")
+async def cand_name_no(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cb.message.answer("تم الإلغاء، لم يُسجَّل اسمك.")
     await cb.answer()
 
 
@@ -627,6 +674,7 @@ async def finish_candidate(bot, msg, u, ev, lang, name, cb):
     kb.button(text="📤 شارك رابطي", url="https://t.me/share/url?url=" + quote(link))
     kb.adjust(2)
     await msg.answer(t(lang, "cand_ok", link=link), reply_markup=kb.as_markup())
+    await post_candidate(bot, db, ev, cid)   # منشور باسمه في قناة المسابقة: ❤️ + نسخ الكود
     await refresh_post(bot, db, ev_id, force=True)
     if cb:
         await cb.answer()
@@ -661,12 +709,28 @@ async def vote(cb: CallbackQuery, bot: Bot):
     if not n:
         return await cb.answer(t(lang, "voted_before"), show_alert=True)
     await cb.answer(t(lang, "voted", name=cand_row["name"]), show_alert=True)
+    schedule_cand_refresh(bot, db, cand_row["id"])
     await check_spike(bot, db, ev, cand_row["id"])
     if ev["vote_goal"]:   # وصل أحد المتسابقين للعدد المطلوب: تنتهي المسابقة
         got = await db.val("SELECT COUNT(*) FROM votes WHERE candidate_id=?", cand_row["id"])
         if got >= ev["vote_goal"]:
             return await finish_event(bot, db, ev["id"])
     await refresh_post(bot, db, ev["id"])
+
+
+@router.callback_query(F.data.startswith("evstat:"))
+async def evstat(cb: CallbackQuery):
+    """زر «إحصائيات المسابقة» بالقناة: أعلى المتسابقين وإجمالي الأصوات."""
+    db = ctx.db
+    ev_id = int(cb.data[7:])
+    n = await db.val("SELECT COUNT(*) FROM candidates WHERE approved=1 AND event_id=?", ev_id) or 0
+    total = await db.val("SELECT COUNT(*) FROM votes WHERE event_id=?", ev_id) or 0
+    rows = await db.all(
+        "SELECT c.name, COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
+        "WHERE c.approved=1 AND c.event_id=? GROUP BY c.id ORDER BY votes DESC, c.created_at LIMIT 3", ev_id)
+    txt = f"📊 المتسابقون: {n} • الأصوات: {total}\n" + "\n".join(
+        f"{i}. {r['name'][:20]} — {r['votes']}" for i, r in enumerate(rows, 1))
+    await cb.answer(txt[:195], show_alert=True)
 
 
 @router.callback_query(F.data.startswith("rank:"))

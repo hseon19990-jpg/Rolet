@@ -11,7 +11,7 @@ import ctx
 from richtext import pack, plain_text, rich_html
 from i18n import t
 from handlers_user import fails_screen
-from services import (KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
+from services import (post_candidate, KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
                       promo_markup, promo_text, restore_entry, return_markup)
 from ui import channel_url, home_kb, is_channel_admin, resolve_channel, resolve_channel_loose, show
 
@@ -1296,6 +1296,8 @@ async def cand_decide(cb: CallbackQuery, bot: Bot):
         return await cb.answer("غير مسموح", show_alert=True)
     if act == "ok":
         await ctx.db.run("UPDATE candidates SET approved=1 WHERE id=?", row["id"])
+        await post_candidate(bot, ctx.db, ev, row["id"])
+        schedule_refresh(bot, ctx.db, ev["id"])
         link = f"https://t.me/{ctx.bot_username}?start=v_{ev['id']}_{row['id']}"
         msg = f"✅ تم قبولك في «{rich_html(ev['title'])}»\nرابطك لجلب الأصوات:\n{link}"
     else:

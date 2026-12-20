@@ -95,7 +95,8 @@ class DB:
                 pass
         for stmt in ("ALTER TABLE candidates ADD COLUMN approved INTEGER DEFAULT 1",
                      "ALTER TABLE referrals ADD COLUMN strat_ok INTEGER DEFAULT 1",
-                     "ALTER TABLE users ADD COLUMN verified_g INTEGER DEFAULT 0"):   # القديمة تبقى معتمدة (1)
+                     "ALTER TABLE users ADD COLUMN verified_g INTEGER DEFAULT 0",
+                     "ALTER TABLE candidates ADD COLUMN post_mid INTEGER"):   # القديمة تبقى معتمدة (1)
             try:
                 self.conn.execute(stmt)
             except sqlite3.OperationalError:
