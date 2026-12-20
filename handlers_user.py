@@ -17,7 +17,7 @@ import userbot
 from webcaptcha import google_url, google_enabled
 from config import OWNER_IDS
 from i18n import t
-from services import (post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
+from services import (notify_vote, post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
                       now, owner_links, refresh_post, schedule_refresh, owner_quality, record_referral, finish_event, check_join_goal, resolve_source, retention_sample, safe_send,
                       on_left_chat, winner_link, top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
 from ui import gate_screen, home_kb, menu_kb, show
@@ -118,10 +118,15 @@ async def ecap(cb: CallbackQuery, bot: Bot):
     except ValueError:
         return await cb.answer()
     lang = user["lang"]
-    if user["verified"]:
+    evrow = await db.one("SELECT kind FROM events WHERE id=?", ev_id)
+    per_ev = bool(evrow and evrow["kind"] == "votes")   # مسابقة الأصوات: تحقق مستقل لكل مسابقة
+    done = await db.val("SELECT 1 FROM ev_verified WHERE event_id=? AND user_id=?", ev_id, uid) if per_ev else user["verified"]
+    if done:
         return await cb.answer("✅")
     if choice == user["captcha_answer"]:
         await db.run("UPDATE users SET verified=1, captcha_answer=NULL WHERE user_id=?", uid)
+        if per_ev:
+            await db.run("INSERT OR IGNORE INTO ev_verified(event_id,user_id) VALUES(?,?)", ev_id, uid)
         await cb.answer(t(lang, "captcha_ok"))
         _, retry = _EV_RETRY.pop(uid, (ev_id, f"ev:{ev_id}"))
         kb = InlineKeyboardBuilder()
@@ -710,6 +715,7 @@ async def vote(cb: CallbackQuery, bot: Bot):
         return await cb.answer(t(lang, "voted_before"), show_alert=True)
     await cb.answer(t(lang, "voted", name=cand_row["name"]), show_alert=True)
     schedule_cand_refresh(bot, db, cand_row["id"])
+    await notify_vote(bot, db, ev, cb.from_user, cand_row)   # لمالك المسابقة وللمتسابق
     await check_spike(bot, db, ev, cand_row["id"])
     if ev["vote_goal"]:   # وصل أحد المتسابقين للعدد المطلوب: تنتهي المسابقة
         got = await db.val("SELECT COUNT(*) FROM votes WHERE candidate_id=?", cand_row["id"])

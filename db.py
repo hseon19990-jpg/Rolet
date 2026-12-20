@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS blocked(owner_id INTEGER, user_id INTEGER, PRIMARY KE
 CREATE TABLE IF NOT EXISTS scheduled(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, publish_at INTEGER, data TEXT);
 CREATE TABLE IF NOT EXISTS comment_hits(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
 CREATE TABLE IF NOT EXISTS confirms(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
+CREATE TABLE IF NOT EXISTS ev_verified(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
 CREATE TABLE IF NOT EXISTS vote_confirms(event_id INTEGER, user_id INTEGER, PRIMARY KEY(event_id, user_id));
 CREATE TABLE IF NOT EXISTS admin_overrides(event_id INTEGER, user_id INTEGER, code TEXT, PRIMARY KEY(event_id, user_id, code));
 CREATE TABLE IF NOT EXISTS event_invites(

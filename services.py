@@ -328,10 +328,13 @@ async def check_user(bot, db, ev, user_id):
     fails = []
     # التحقق (كابتشا) اختياري لكل فعالية: يقرره منظّمها (events.verify). إن طُلب فهو على الجميع بمن فيهم المشرفون
     vmode = verify_mode(db, ev)
-    if vmode == 1 and not u["verified"]:
-        fails.append(("captcha", None))
-    elif vmode == 2 and not u["verified_g"]:
-        fails.append(("captcha", None))
+    if vmode:
+        if ev["kind"] == "votes":   # مسابقة الأصوات: لازم يتحقق كل شخص داخل كل مسابقة (يُلغى إن غادر)
+            ok = await db.val("SELECT 1 FROM ev_verified WHERE event_id=? AND user_id=?", ev["id"], user_id)
+        else:
+            ok = u["verified"] if vmode == 1 else u["verified_g"]
+        if not ok:
+            fails.append(("captcha", None))
     for ch in await mandatory_list(db, ev):
         if await is_member(bot, ch["chat_id"], user_id) is False:
             fails.append(("channel", ch))
@@ -619,6 +622,7 @@ async def withdraw_user(bot, db, ev, uid, reason, notify=True):
 
     def fn(c):
         key = (ev["id"], uid)
+        c.execute("DELETE FROM ev_verified WHERE event_id=? AND user_id=?", key)
         n = c.execute("DELETE FROM participants WHERE event_id=? AND user_id=?", key).rowcount
         n += c.execute("DELETE FROM event_entries WHERE event_id=? AND user_id=?", key).rowcount
         c.execute("DELETE FROM entry_removals WHERE event_id=? AND user_id=?", key)
@@ -1053,6 +1057,25 @@ def open_link(u):
     name = esc(u.get("first_name") or u.get("username") or str(u["user_id"]))
     uname = f" • @{esc(u['username'])}" if u.get("username") else ""
     return f'<a href="tg://openmessage?user_id={u["user_id"]}">{name}</a>{uname} • <code>{u["user_id"]}</code>'
+
+
+def person_link(uid, username, first_name):
+    """اسم الشخص كرابط: باليوزر (t.me/username) إن وُجد، وإلا بالآيدي (tg://user?id=)."""
+    name = esc(first_name or (f"@{username}" if username else str(uid)))
+    url = f"https://t.me/{username}" if username else f"tg://user?id={uid}"
+    return f'<a href="{url}">{name}</a>'
+
+
+async def notify_vote(bot, db, ev, voter, cand_row):
+    """إشعار تصويت: لمالك المسابقة (لا مالك البوت) وللمتسابق الذي صُوّت له."""
+    link = person_link(voter.id, voter.username, voter.first_name)
+    votes = await db.val("SELECT COUNT(*) FROM votes WHERE candidate_id=?", cand_row["id"])
+    title = rich_html(ev["title"])
+    if ev["owner_id"] != cand_row["user_id"]:
+        await safe_send(bot, ev["owner_id"],
+                        f"🗳 تصويت جديد في «{title}» (#{ev['id']})\n👤 المصوّت: {link} • <code>{voter.id}</code>\n"
+                        f"🏆 لصالح: {esc(cand_row['name'])}\n🔢 أصواته الآن: {votes}")
+    await safe_send(bot, cand_row["user_id"], f"🗳 {link} صوّت لك في «{title}»!\n🔢 أصواتك الآن: {votes}")
 
 
 async def notify_join(bot, db, ev, uid, extra=""):

@@ -114,6 +114,8 @@ def submit_handler(bot):
             return web.json_response({"ok": False, "error": "فشل التحقق، جرّب مرة ثانية"})
         uid, ev_id = info
         await ctx.db.run("UPDATE users SET verified=1, verified_g=1, captcha_answer=NULL WHERE user_id=?", uid)
+        if ev_id:
+            await ctx.db.run("INSERT OR IGNORE INTO ev_verified(event_id,user_id) VALUES(?,?)", ev_id, uid)
         try:
             from aiogram.utils.keyboard import InlineKeyboardBuilder
             from i18n import t
