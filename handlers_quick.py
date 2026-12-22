@@ -151,8 +151,6 @@ async def conditions_view(ev):
             (f"🤖 تفعيل بوت {mark(ev['need_bot_url'])}", f"evct:{eid}:bot"),
             (f"🗳 تصويت {mark(ev['vote_url'])}", f"evct:{eid}:vote")):
         kb.button(text=text, callback_data=data)
-    if ev["kind"] == "roulette":
-        kb.button(text=f"🎟 الدعوات {mark(ev['invite_bonus'])}", callback_data=f"evct:{eid}:inv")
     kb.button(text="📢 القنوات", callback_data=f"evmc:{eid}")
     kb.button(text="✏️ الوصف", callback_data=f"evdesc:{eid}")
     kb.button(text="⬅️ رجوع", callback_data=f"evm:{eid}")
@@ -200,8 +198,6 @@ async def ev_toggle(cb: CallbackQuery, state: FSMContext, bot: Bot):
         await db.run("UPDATE events SET verify=1-COALESCE(verify,1) WHERE id=?", eid)
     elif act == "prem":
         await db.run("UPDATE events SET need_premium=1-COALESCE(need_premium,0) WHERE id=?", eid)
-    elif act == "inv":
-        await db.run("UPDATE events SET invite_bonus=? WHERE id=?", 0 if ev["invite_bonus"] else 5, eid)
     elif act == "own":
         if not await db.run("DELETE FROM event_channels WHERE event_id=? AND chat_id=?", eid, ev["channel_id"]):
             try:

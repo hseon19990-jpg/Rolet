@@ -11,7 +11,7 @@ import ctx
 from richtext import pack, plain_text, rich_html
 from i18n import t
 from handlers_user import fails_screen
-from services import (post_candidate, KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
+from services import (SHARE_BTN, event_tickets, invited_counts, post_candidate, KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
                       promo_markup, promo_text, restore_entry, return_markup)
 from ui import channel_url, home_kb, is_channel_admin, resolve_channel, resolve_channel_loose, show
 
@@ -359,8 +359,6 @@ async def show_conditions(target, state, edit=None):
              f"🗳 تصويت (رابط التعليق): {'✅' if d.get('vote_url') else '❌'}",
              f"📢 قنوات إضافية: {len(d.get('extra', []))}",
              f"✏️ وصف مخصّص: {'✅' if d.get('custom_desc') else '❌ (تلقائي: شرط واحد)'}"]
-    if d["kind"] == "roulette":
-        lines.append(f"🎟 فرص بالدعوة: {'✅ حتى ' + str(d['invite']) if d.get('invite') else '❌'}")
     if d["kind"] == "chroulette":
         lines.append(f"👥 أقل أعضاء بالقناة: {d.get('min_members', 0)}")
     if ctx.is_owner(state.key.user_id):   # يظهر لمالك البوت فقط، وبالخاص
@@ -376,8 +374,7 @@ async def show_conditions(target, state, edit=None):
     kb.row(*chans)
     kb.row(B(text="💎 بريميوم", callback_data="c:prem"), B(text="💬 تعليق", callback_data="c:com"))
     kb.row(B(text="🤖 تفعيل بوت", callback_data="c:bot"), B(text="🗳 تصويت", callback_data="c:vote"))
-    extra_row = [B(text="🎟 فرص بالدعوة", callback_data="c:inv")] if d["kind"] == "roulette" else []
-    kb.row(*extra_row, B(text="✏️ الوصف", callback_data="c:desc"))
+    kb.row(B(text="✏️ الوصف", callback_data="c:desc"))
     kb.row(B(text="🚀 نشر", callback_data="c:done"), B(text="⏰ جدولة", callback_data="c:sched"))
     kb.row(B(text="❌ إلغاء", callback_data="c:cancel"))
     await target.answer("\n".join(lines), reply_markup=kb.as_markup())
@@ -427,10 +424,6 @@ async def cb_cond(cb: CallbackQuery, state: FSMContext, bot: Bot):
         return await show_conditions(cb.message, state)
     if act == "prem":
         await state.update_data(premium=not d.get("premium"))
-        await cb.answer("✅")
-        return await show_conditions(cb.message, state)
-    if act == "inv":
-        await state.update_data(invite=0 if d.get("invite") else 5)
         await cb.answer("✅")
         return await show_conditions(cb.message, state)
     if act == "com":
@@ -1185,8 +1178,10 @@ async def entry_msg(m: Message, state: FSMContext, bot: Bot):
     kb2 = InlineKeyboardBuilder()
     if cnt < ev["max_channels"]:
         kb2.button(text="➕ أضف قناة ثانية (فرصة إضافية)", callback_data=f"cadd:{ev['id']}")
+    kb2.button(text=SHARE_BTN, callback_data=f"chs:{ev['id']}")
     kb2.button(text="🏠", callback_data="m:home")
-    kb2.adjust(2)
+    kb2.adjust(1)
+    cnt = (await event_tickets(ctx.db, ev)).get(uid, cnt)   # القنوات + من انضموا عن طريقه
     await m.answer(f"✅ نُشرت الرسالة بقناتك «{esc(chat.title or '')}» وسُجّلت بالفعالية.\n🎟 فرصك الآن: {cnt}",
                    reply_markup=kb2.as_markup())
 
@@ -1196,7 +1191,8 @@ async def cmine(cb: CallbackQuery):
     ev_id = int(cb.data[6:])
     rows = await ctx.db.all("SELECT title, members FROM event_entries WHERE event_id=? AND user_id=?", ev_id, cb.from_user.id)
     gone = await ctx.db.all("SELECT chat_id, title FROM entry_removals WHERE event_id=? AND user_id=?", ev_id, cb.from_user.id)
-    txt = f"🎟 فرصك: {len(rows)}\n" + "\n".join(f"• {esc(r['title'] or '')} ({r['members']})" for r in rows) if rows else "ما سجّلت أي قناة بعد."
+    invited = (await invited_counts(ctx.db, ev_id)).get(cb.from_user.id, 0) if rows else 0
+    txt = f"🎟 فرصك: {len(rows) + invited} (منها {invited} من رابطك)\n" + "\n".join(f"• {esc(r['title'] or '')} ({r['members']})" for r in rows) if rows else "ما سجّلت أي قناة بعد."
     kb = InlineKeyboardBuilder()
     if gone:
         txt += "\n\n⚠️ قنوات حُذفت رسالتها (أُزيلت من المسابقة):\n" + "\n".join(f"• {esc(g['title'] or '')}" for g in gone)

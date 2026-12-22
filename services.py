@@ -382,8 +382,8 @@ async def event_text(db, ev):
         lines.append(f"🗳 تنتهي المسابقة عند وصول أحد المتسابقين إلى {ev['vote_goal']} صوت")
     if ev["kind"] == "chroulette":
         lines.append("\n🌐 <b>إمكانية مشاركة مشرفين ومالك القناة</b>")
-    elif ev["invite_bonus"]:
-        lines.append(f"🎟 ادعُ أصدقاءك: كل صديق = فرصة إضافية (حتى {ev['invite_bonus']})")
+    if ev["kind"] != "votes":
+        lines.append("🎟 شارك رابطك: كل صديق ينضم عن طريقك = اسم إضافي لك في السحب")
     # الوصف المخصّص من المالك يحلّ محلّ الشروط تماماً
     custom = (ev.get("custom_desc") or "").strip() if hasattr(ev, "get") else (ev["custom_desc"] or "").strip()
     if custom:
@@ -448,18 +448,18 @@ def post_markup(ev):
     if ev["kind"] == "roulette":   # واجهة القناة: انضم | انسحب، شارك (إن فُعّلت الدعوات)، وزر المسؤول
         kb.button(text="✅ انضم", callback_data=f"chj:{ev['id']}", style="success")
         kb.button(text="🚪 انسحب", callback_data=f"chl:{ev['id']}", style="danger")
-        if ev["invite_bonus"]:
-            kb.button(text="📤 شارك", callback_data=f"chs:{ev['id']}", style="primary")
+        kb.button(text=SHARE_BTN, callback_data=f"chs:{ev['id']}", style="primary")
         kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}", style="primary")
-        kb.adjust(2)
+        kb.adjust(2, 1, 1)
         return kb.as_markup()
     if ev["kind"] != "votes":
         kb.button(text="🎡 شارك الآن", url=link, style="success")
+        kb.button(text=SHARE_BTN, callback_data=f"chs:{ev['id']}", style="primary")
     else:
         kb.button(text="🙋 المشاركة في المسابقة", url=link, style="success")
         kb.button(text="📊 إحصائيات المسابقة", callback_data=f"evstat:{ev['id']}", style="primary")
     kb.button(text="👑 اسحب فائز", callback_data=f"chwin:{ev['id']}", style="primary")
-    kb.adjust(1 if ev["kind"] == "votes" else 2)
+    kb.adjust(1)
     return kb.as_markup()
 
 
@@ -703,6 +703,46 @@ async def user_row(db, uid):
         {"user_id": uid, "username": None, "first_name": str(uid)}
 
 
+SHARE_BTN = "📤 شارك وعزّز فرصتك"
+
+
+async def record_invite(db, user_id, payload):
+    """رابط ev_<الفعالية>_<الداعي>: يُحفظ الداعي. من هو منضم أصلاً لا يُحتسب، وأول داعٍ هو المعتمد."""
+    parts = payload.split("_")
+    if len(parts) != 3 or parts[0] != "ev" or not (parts[1].isdigit() and parts[2].isdigit()):
+        return
+    eid, inviter = int(parts[1]), int(parts[2])
+    if inviter == user_id:
+        return
+    await db.run(
+        "INSERT OR IGNORE INTO event_invites(event_id,user_id,inviter_id) "
+        "SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM events WHERE id=? AND status='active' AND kind!='votes') "
+        "AND NOT EXISTS(SELECT 1 FROM participants WHERE event_id=? AND user_id=?)",
+        eid, user_id, inviter, eid, eid, user_id)
+
+
+async def invited_counts(db, ev_id):
+    """{الداعي: عدد من دعاهم وما زالوا منضمين}."""
+    rows = await db.all(
+        "SELECT i.inviter_id AS u, COUNT(*) AS n FROM event_invites i JOIN participants p "
+        "ON p.event_id=i.event_id AND p.user_id=i.user_id WHERE i.event_id=? GROUP BY i.inviter_id", ev_id)
+    return {r["u"]: r["n"] for r in rows}
+
+
+async def event_tickets(db, ev):
+    """{مشارك: عدد أسمائه في السحب} = أسماؤه الأساسية + اسم عن كل صديق دعاه (بلا حد)."""
+    if ev["kind"] == "chroulette":
+        rows = await db.all("SELECT user_id, COUNT(*) AS n FROM event_entries WHERE event_id=? GROUP BY user_id", ev["id"])
+        tickets = {r["user_id"]: min(r["n"], ev["max_channels"]) for r in rows}
+    else:
+        rows = await db.all("SELECT user_id FROM participants WHERE event_id=?", ev["id"])
+        tickets = {r["user_id"]: 1 for r in rows}
+    for uid, n in (await invited_counts(db, ev["id"])).items():
+        if uid in tickets:
+            tickets[uid] += n
+    return tickets
+
+
 def draw_order(ids, seed, tickets=None):
     """ترتيب عشوائي قابل للتحقق. tickets = {مستخدم: عدد الفرص}: كل فرصة تزيد احتمال فوزه."""
     tickets = tickets or {}
@@ -748,18 +788,8 @@ async def finish_event(bot, db, event_id, manual=None):
                 "LEFT JOIN votes v ON v.candidate_id=c.id WHERE c.approved=1 AND c.event_id=? GROUP BY c.id "
                 "ORDER BY votes DESC, c.created_at", event_id)
     elif ev["kind"] in ("roulette", "chroulette"):
-        tickets = {}
-        if ev["kind"] == "chroulette":
-            ids = [r["user_id"] for r in await db.all("SELECT DISTINCT user_id FROM event_entries WHERE event_id=?", event_id)]
-            for r in await db.all("SELECT user_id, COUNT(*) AS n FROM event_entries WHERE event_id=? GROUP BY user_id", event_id):
-                tickets[r["user_id"]] = min(r["n"], ev["max_channels"])
-        else:
-            ids = [r["user_id"] for r in await db.all("SELECT user_id FROM participants WHERE event_id=?", event_id)]
-            if ev["invite_bonus"]:
-                for r in await db.all(
-                        "SELECT i.inviter_id AS u, COUNT(*) AS n FROM event_invites i JOIN participants p "
-                        "ON p.event_id=i.event_id AND p.user_id=i.user_id WHERE i.event_id=? GROUP BY i.inviter_id", event_id):
-                    tickets[r["u"]] = 1 + min(r["n"], ev["invite_bonus"])
+        tickets = await event_tickets(db, ev)
+        ids = list(tickets)
         seed = secrets.token_hex(8)
         digest = hashlib.sha256(",".join(f"{u}:{tickets.get(u, 1)}" for u in sorted(ids)).encode()).hexdigest()[:16]
         for uid in draw_order(ids, seed, tickets):
@@ -921,18 +951,8 @@ async def reroll_winner(bot, db, ev_id, old_uid):
                 "ORDER BY votes DESC, c.created_at", ev_id)
             order = [r["user_id"] for r in ranking if r["votes"] > 0]
         else:
-            tickets = {}
-            if ev["kind"] == "chroulette":
-                for r in await db.all("SELECT user_id, COUNT(*) AS n FROM event_entries WHERE event_id=? GROUP BY user_id", ev_id):
-                    tickets[r["user_id"]] = min(r["n"], ev["max_channels"])
-                ids = list(tickets)
-            else:
-                ids = [r["user_id"] for r in await db.all("SELECT user_id FROM participants WHERE event_id=?", ev_id)]
-                if ev["invite_bonus"]:
-                    for r in await db.all(
-                            "SELECT i.inviter_id AS u, COUNT(*) AS n FROM event_invites i JOIN participants p "
-                            "ON p.event_id=i.event_id AND p.user_id=i.user_id WHERE i.event_id=? GROUP BY i.inviter_id", ev_id):
-                        tickets[r["u"]] = 1 + min(r["n"], ev["invite_bonus"])
+            tickets = await event_tickets(db, ev)
+            ids = list(tickets)
             order = draw_order(ids, secrets.token_hex(8), tickets)
         new = None
         for uid in order:

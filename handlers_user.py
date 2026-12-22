@@ -17,7 +17,7 @@ import userbot
 from webcaptcha import google_url, google_enabled
 from config import OWNER_IDS
 from i18n import t
-from services import (notify_vote, post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
+from services import (SHARE_BTN, event_tickets, invited_counts, record_invite, notify_vote, post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
                       now, owner_links, refresh_post, schedule_refresh, owner_quality, record_referral, finish_event, check_join_goal, resolve_source, retention_sample, safe_send,
                       on_left_chat, winner_link, top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
 from ui import gate_screen, home_kb, menu_kb, show
@@ -48,6 +48,7 @@ async def cmd_start(m: Message, command: CommandObject, bot: Bot):
         src = await resolve_source(db, payload)
         if src:
             await record_referral(db, u.id, src)
+    await record_invite(db, u.id, payload)   # يُحفظ قبل أي بوابة حتى لا يضيع حق الداعي
     await db.run("UPDATE users SET payload=? WHERE user_id=?", payload, u.id)
     await gate(m, u.id, bot)
 
@@ -239,9 +240,6 @@ async def route(target, uid, lang, payload, bot):
             if is_join_payload(payload):
                 text, markup = await join_step(bot, uid, eid)
                 return await target.answer(text, reply_markup=markup)
-            if len(parts) > 2 and parts[2].isdigit() and int(parts[2]) != uid:   # دعوة صديق = فرصة إضافية
-                await ctx.db.run("INSERT OR IGNORE INTO event_invites(event_id,user_id,inviter_id) VALUES(?,?,?)",
-                                 eid, uid, int(parts[2]))
             return await show_event(target, lang, eid)
         if payload.startswith("sh_"):
             return await show_share(target, uid, int(payload.split("_")[1]))
@@ -308,6 +306,7 @@ async def show_event(target, lang, ev_id):
                 kb.button(text="📋 قنواتي المشاركة", callback_data=f"cmine:{ev_id}")
             else:
                 kb.button(text=t(lang, "btn_join"), callback_data=f"join:{ev_id}")
+            kb.button(text=SHARE_BTN, callback_data=f"chs:{ev_id}")
     else:
         rows = await db.all(
             "SELECT c.id,c.name,COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
@@ -458,11 +457,11 @@ async def join_step(bot, uid, ev_id):
             return await requirements_screen(uid, ev, fails, f"join:{ev_id}")
         await add_participant(bot, ev, uid)
         text = t(lang, "joined")
-    if ev["invite_bonus"]:
-        _cnt, chances = await chances_of(db, ev, uid)
-        text += (f"\n\n🎟 كل صديق = فرصة إضافية (حتى {ev['invite_bonus']}) • فرصك: {chances}"
-                 f"\n🔗 {invite_link(ev_id, uid)}")
-    return text, None
+    _cnt, chances = await chances_of(db, ev, uid)
+    text += f"\n\n🎟 كل صديق ينضم من رابطك = اسم إضافي • أسماؤك: {chances}\n🔗 {invite_link(ev_id, uid)}"
+    kb = InlineKeyboardBuilder()
+    kb.button(text=SHARE_BTN, callback_data=f"chs:{ev_id}")
+    return text, kb.as_markup()
 
 
 async def load_active(cb, ev_id):
@@ -488,7 +487,7 @@ async def join(cb: CallbackQuery, bot: Bot):
     if ev["kind"] != "roulette":
         return await cb.answer("استخدم زر «شارك بقناتي».", show_alert=True)
     text, markup = await join_step(bot, cb.from_user.id, ev_id)
-    await cb.answer("⚠️ باقي شروط" if markup else None)
+    await cb.answer(None if await is_joined(ev_id, cb.from_user.id) else "⚠️ باقي شروط")
     await edit_screen(cb.message, text, markup)
 
 
@@ -503,9 +502,9 @@ def invite_link(ev_id, uid):
 
 
 async def chances_of(db, ev, uid):
-    cnt = await db.val("SELECT COUNT(*) FROM event_invites i JOIN participants p ON p.event_id=i.event_id "
-                       "AND p.user_id=i.user_id WHERE i.event_id=? AND i.inviter_id=?", ev["id"], uid)
-    return cnt, 1 + min(cnt, ev["invite_bonus"] or 0)
+    """(عدد من دعاهم وانضموا، عدد أسمائه في السحب)."""
+    cnt = (await invited_counts(db, ev["id"])).get(uid, 0)
+    return cnt, (await event_tickets(db, ev)).get(uid, 0)
 
 
 def channel_alert(ev, uid, fails, lang):
@@ -551,8 +550,8 @@ async def ch_join(cb: CallbackQuery, bot: Bot):
         return await cb.answer(url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}_j")
     added = await add_participant(bot, ev, uid)
     text = t(lang, "joined" if added else "already")
-    if added and ev["invite_bonus"]:
-        text += "\n🎟 زِد فرصك من زر «شارك»."
+    if added:
+        text += "\n🎟 زِد فرصك من زر «شارك وعزّز فرصتك»."
     await cb.answer(text, show_alert=True)
 
 
@@ -575,15 +574,18 @@ async def ch_share(cb: CallbackQuery):
     ev, lang = await load_active(cb, int(cb.data[4:]))
     if not ev:
         return
-    if not ev["invite_bonus"]:
-        return await cb.answer("الدعوات غير مفعّلة لهذه الفعالية.", show_alert=True)
+    if ev["kind"] == "votes":
+        return await cb.answer("غير متاح.", show_alert=True)
+    if cb.message and cb.message.chat.type == "private":   # داخل البوت: نعرض الرابط مباشرة
+        await show_share(cb.message, cb.from_user.id, ev["id"])
+        return await cb.answer()
     await cb.answer(url=f"https://t.me/{ctx.bot_username}?start=sh_{ev['id']}")
 
 
 async def show_share(target, uid, ev_id):
     db = ctx.db
     ev = await db.one("SELECT * FROM events WHERE id=?", ev_id)
-    if not ev or ev["status"] != "active" or not ev["invite_bonus"]:
+    if not ev or ev["status"] != "active" or ev["kind"] == "votes":
         return await target.answer("الدعوات غير متاحة لهذه الفعالية.")
     cnt, chances = await chances_of(db, ev, uid)
     link = invite_link(ev_id, uid)
@@ -591,12 +593,13 @@ async def show_share(target, uid, ev_id):
     kb = InlineKeyboardBuilder()
     kb.button(text="📤 شارك رابطك", url="https://t.me/share/url?url=" + quote(link))
     if not joined:
-        kb.button(text="✅ انضم للفعالية", callback_data=f"join:{ev_id}")
+        kb.button(text="✅ انضم للفعالية",
+                  callback_data=f"{'cadd' if ev['kind'] == 'chroulette' else 'join'}:{ev_id}")
     kb.adjust(2)
     await target.answer(
         f"🎟 <b>رابطك الخاص بفعالية «{rich_html(ev['title'])}»</b>\n\n🔗 {link}\n\n"
-        f"كل صديق يدخل من رابطك ويشارك = فرصة إضافية لك (حتى {ev['invite_bonus']}).\n"
-        f"👥 دعواتك المشاركة: {cnt}\n🎯 فرصك الآن: {chances}"
+        f"كل صديق يدخل من رابطك وينضم = اسم إضافي لك في السحب، بلا حد.\n"
+        f"👥 انضموا عن طريقك: {cnt}\n🎯 أسماؤك في السحب: {chances}"
         + ("" if joined else "\n\n⚠️ انضم أنت أيضاً حتى تدخل السحب."),
         reply_markup=kb.as_markup())
 
