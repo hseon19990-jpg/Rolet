@@ -122,6 +122,11 @@ def submit_handler(bot):
             import handlers_user
             row = await ctx.db.one("SELECT lang FROM users WHERE user_id=?", uid)
             lang = row["lang"] if row else "ar"
+            if ev_id and await ctx.db.val("SELECT kind FROM events WHERE id=?", ev_id) == "roulette":
+                # روليت: ينضم مباشرة برسالة واحدة
+                text, markup = await handlers_user.join_step(bot, uid, ev_id)
+                await bot.send_message(uid, text, reply_markup=markup)
+                return web.json_response({"ok": True})
             if ev_id:
                 _, retry = handlers_user._EV_RETRY.pop(uid, (ev_id, f"ev:{ev_id}"))
             else:

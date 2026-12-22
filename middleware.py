@@ -7,6 +7,9 @@ from services import gate_missing, now
 from ui import gate_screen
 
 
+JOIN_STEPS = ("join:", "joinok:", "ecap:", "conf:", "vconf:", "cconf:")
+
+
 class GateMiddleware(BaseMiddleware):
     """الاشتراك الإجباري العام + وضع الصيانة + تتبع آخر نشاط. يطبق على كل مستخدم غير مشرف."""
 
@@ -33,6 +36,8 @@ class GateMiddleware(BaseMiddleware):
         if isinstance(event, Message) and (event.text or "").startswith("/start"):
             return await handler(event, data)
         if isinstance(event, CallbackQuery) and event.data == "gate:check":
+            return await handler(event, data)
+        if isinstance(event, CallbackQuery) and (event.data or "").startswith(JOIN_STEPS):
             return await handler(event, data)
         missing = await gate_missing(data["bot"], db, user.id)
         if missing:

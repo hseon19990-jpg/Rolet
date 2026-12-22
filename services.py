@@ -335,7 +335,8 @@ async def check_user(bot, db, ev, user_id):
             ok = u["verified"] if vmode == 1 else u["verified_g"]
         if not ok:
             fails.append(("captcha", None))
-    for ch in await mandatory_list(db, ev):
+    channels = {c["chat_id"]: c for c in await mandatory_list(db, ev)}   # بدون تكرار نفس القناة
+    for ch in channels.values():
         if await is_member(bot, ch["chat_id"], user_id) is False:
             fails.append(("channel", ch))
     if ev["need_premium"] and not u["is_premium"] and not await approved("premium"):
@@ -887,6 +888,9 @@ async def announce(bot, db, ev, winners, proof, ranking):
     if ev["channel_id"]:
         await show_result(bot, ev, text, wrows)
     owner_note = f"✅ انتهت فعاليتك #{ev['id']}\n\n" + text
+    silent = [w for w in wrows if await db.val("SELECT started FROM users WHERE user_id=?", w["user_id"]) == 0]
+    if silent:
+        owner_note += "\n\n⚠️ انضموا من القناة ولم يفتحوا البوت، راسلهم بنفسك: " + "، ".join(map(winner_link, silent))
     await safe_send(bot, ev["owner_id"], owner_note)
     owner = await user_row(db, ev["owner_id"])
     for w in winners:
@@ -978,7 +982,7 @@ async def send_reminders(bot, db):
         await safe_send(bot, ev["owner_id"], f"⏰ فعاليتك «{rich_html(ev['title'])}» تنتهي خلال أقل من ساعة. المشاركون: {cnt}")
         if ev["kind"] != "votes":   # تذكير للمشاركين (حتى 300)
             ps = await db.all("SELECT p.user_id FROM participants p JOIN users u ON u.user_id=p.user_id "
-                              "WHERE p.event_id=? AND u.blocked_bot=0 AND u.banned=0 LIMIT 300", ev["id"])
+                              "WHERE p.event_id=? AND u.started=1 AND u.blocked_bot=0 AND u.banned=0 LIMIT 300", ev["id"])
             for p in ps:
                 await safe_send(bot, p["user_id"], f"⏰ الروليت «{rich_html(ev['title'])}» ينتهي خلال أقل من ساعة. حظاً موفقاً 🍀")
                 await asyncio.sleep(0.05)
@@ -1340,7 +1344,7 @@ async def daily_digest(bot, db):
     await db.set("last_digest", now())
     day = now() - 86400
     v = db.val
-    txt = (f"🗞 <b>ملخص اليوم</b>\n👥 مستخدمون جدد: {await v('SELECT COUNT(*) FROM users WHERE created_at>=?', day)}\n"
+    txt = (f"🗞 <b>ملخص اليوم</b>\n👥 مستخدمون جدد: {await v('SELECT COUNT(*) FROM users WHERE started=1 AND created_at>=?', day)}\n"
            f"🔗 إحالات جديدة: {await v('SELECT COUNT(*) FROM referrals WHERE created_at>=?', day)}\n"
            f"🎯 فعاليات جديدة: {await v('SELECT COUNT(*) FROM events WHERE created_at>=?', day)} • "
            f"نشطة الآن: {await v('SELECT COUNT(*) FROM events WHERE status=?', 'active')}\n"

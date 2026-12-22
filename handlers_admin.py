@@ -94,9 +94,9 @@ async def stats_text():
     db = ctx.db
     v = db.val
     day = now() - 86400
-    users = await v("SELECT COUNT(*) FROM users")
+    users = await v("SELECT COUNT(*) FROM users WHERE started=1")
     verified = await v("SELECT COUNT(*) FROM users WHERE verified=1")
-    new24 = await v("SELECT COUNT(*) FROM users WHERE created_at>=?", day)
+    new24 = await v("SELECT COUNT(*) FROM users WHERE started=1 AND created_at>=?", day)
     blocked = await v("SELECT COUNT(*) FROM users WHERE blocked_bot=1")
     ref = {r["status"]: r["n"] for r in await db.all("SELECT status, COUNT(*) AS n FROM referrals GROUP BY status")}
     ev_active = await v("SELECT COUNT(*) FROM events WHERE status='active'")
@@ -519,10 +519,10 @@ async def backup(ev):
 BC_STOP = set()   # ايديات المالكين الذين ضغطوا «إيقاف» أثناء الإذاعة
 
 AUDIENCES = {
-    "all": ("👥 كل من استخدم البوت", "banned=0 AND blocked_bot=0", []),
-    "ar": ("🇸🇦 العربية فقط", "banned=0 AND blocked_bot=0 AND lang='ar'", []),
-    "org": ("🎯 منظّمو الفعاليات فقط", "banned=0 AND blocked_bot=0 AND user_id IN (SELECT DISTINCT owner_id FROM events)", []),
-    "act": ("🔥 النشطون آخر 7 أيام", "banned=0 AND blocked_bot=0 AND last_seen>=?", "week"),
+    "all": ("👥 كل من استخدم البوت", "started=1 AND banned=0 AND blocked_bot=0", []),
+    "ar": ("🇸🇦 العربية فقط", "started=1 AND banned=0 AND blocked_bot=0 AND lang='ar'", []),
+    "org": ("🎯 منظّمو الفعاليات فقط", "started=1 AND banned=0 AND blocked_bot=0 AND user_id IN (SELECT DISTINCT owner_id FROM events)", []),
+    "act": ("🔥 النشطون آخر 7 أيام", "started=1 AND banned=0 AND blocked_bot=0 AND last_seen>=?", "week"),
 }
 
 

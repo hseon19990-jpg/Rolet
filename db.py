@@ -97,6 +97,7 @@ class DB:
         for stmt in ("ALTER TABLE candidates ADD COLUMN approved INTEGER DEFAULT 1",
                      "ALTER TABLE referrals ADD COLUMN strat_ok INTEGER DEFAULT 1",
                      "ALTER TABLE users ADD COLUMN verified_g INTEGER DEFAULT 0",
+                     "ALTER TABLE users ADD COLUMN started INTEGER DEFAULT 1",   # 0 = ضغط زر بالقناة ولم يفتح البوت
                      "ALTER TABLE candidates ADD COLUMN post_mid INTEGER"):   # القديمة تبقى معتمدة (1)
             try:
                 self.conn.execute(stmt)
@@ -176,23 +177,26 @@ class DB:
             out.close()
 
     # ---- users
-    async def touch_user(self, u):
-        """يسجل/يحدّث المستخدم. يرجع True إذا هو جديد (أول تفعيل للبوت)."""
+    async def touch_user(self, u, started=True):
+        """يسجل/يحدّث المستخدم. يرجع True إذا هو أول تفعيل للبوت.
+        started=False: ضغط زر بالقناة بدون فتح البوت، فيبقى أول تفعيل لاحق محسوباً للإحالة."""
         code = getattr(u, "language_code", None) or "ar"
         lang = "ar"   # الواجهة عربية بالكامل لكل المستخدمين
         t = int(time.time())
         premium = int(bool(getattr(u, "is_premium", False)))
 
         def fn(c):
-            row = c.execute("SELECT 1 FROM users WHERE user_id=?", (u.id,)).fetchone()
+            row = c.execute("SELECT started FROM users WHERE user_id=?", (u.id,)).fetchone()
             if row:
-                c.execute(
-                    "UPDATE users SET username=?,first_name=?,is_premium=?,last_seen=?,blocked_bot=0 WHERE user_id=?",
-                    (u.username, u.first_name, premium, t, u.id))
-                return False
+                c.execute("UPDATE users SET username=?,first_name=?,is_premium=?,last_seen=? WHERE user_id=?",
+                          (u.username, u.first_name, premium, t, u.id))
+                if not started:
+                    return False
+                c.execute("UPDATE users SET blocked_bot=0, started=1 WHERE user_id=?", (u.id,))
+                return row[0] == 0
             c.execute(
-                "INSERT INTO users(user_id,username,first_name,lang,is_premium,created_at,last_seen) VALUES(?,?,?,?,?,?,?)",
-                (u.id, u.username, u.first_name, lang, premium, t, t))
-            return True
+                "INSERT INTO users(user_id,username,first_name,lang,is_premium,created_at,last_seen,started) "
+                "VALUES(?,?,?,?,?,?,?,?)", (u.id, u.username, u.first_name, lang, premium, t, t, int(started)))
+            return started
 
         return await self.tx(fn)

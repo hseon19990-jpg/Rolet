@@ -1253,7 +1253,7 @@ async def _share_cmd(m: Message, command: CommandObject, mode: str):
         "SELECT 1 FROM event_managers WHERE event_id=? AND user_id=?", eid, uid))
     if not ev or not (is_owner or (is_mgr and mode == "evshare")):
         return await m.answer("غير مسموح")
-    if not await ctx.db.one("SELECT 1 FROM users WHERE user_id=?", target):
+    if not await ctx.db.one("SELECT 1 FROM users WHERE user_id=? AND started=1", target):
         return await m.answer("هذا المستخدم لم يفتح البوت بعد.")
     if mode == "evshare":
         await ctx.db.run("INSERT OR IGNORE INTO event_managers(event_id,user_id) VALUES(?,?)", eid, target)

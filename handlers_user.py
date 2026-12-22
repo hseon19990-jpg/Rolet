@@ -8,7 +8,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import ctx
@@ -52,6 +52,11 @@ async def cmd_start(m: Message, command: CommandObject, bot: Bot):
     await gate(m, u.id, bot)
 
 
+def is_join_payload(payload):
+    """ev_<الفعالية>_j: تحويل من زر «انضم» بالقناة."""
+    return payload.startswith("ev_") and payload.endswith("_j")
+
+
 async def gate(target, uid, bot):
     db = ctx.db
     user = await db.one("SELECT * FROM users WHERE user_id=?", uid)
@@ -61,14 +66,15 @@ async def gate(target, uid, bot):
     if not ctx.is_admin(uid):
         if db.get("maintenance") == "1":
             return await target.answer(t(lang, "maint"))
-        missing = await gate_missing(bot, db, uid)   # الاشتراك الإجباري العام
+        # رابط الانضمام: قنوات الإجباري تظهر ضمن شاشة الشروط الواحدة (check_user يفحصها)
+        missing = None if is_join_payload(user["payload"] or "") else await gate_missing(bot, db, uid)   # الاشتراك الإجباري العام
         if missing:
             return await gate_screen(target, lang, missing)
     if not user["verified"] and db.get("captcha_on") == "1":   # كابتشا عامة اختيارية؛ الأصل أن التحقق يُطلب حسب الفعالية
         return await send_captcha(target, uid, lang)
     payload = user["payload"] or ""
     await db.run("UPDATE users SET payload='' WHERE user_id=?", uid)
-    await route(target, uid, lang, payload)
+    await route(target, uid, lang, payload, bot)
 
 
 async def send_captcha(target, uid, lang):
@@ -85,24 +91,16 @@ async def send_captcha(target, uid, lang):
     await target.answer(t(lang, "captcha", e=answer), reply_markup=kb.as_markup())
 
 
-_EV_RETRY = {}   # uid -> زر الفعالية الأصلي ليُكمل بعد التحقق
+_EV_RETRY = {}   # uid -> زر الفعالية الأصلي ليُكمل بعد التحقق (للمسابقات)
 
 
-async def send_event_captcha(target, uid, lang, ev_id, retry_cb, mode=1):
-    """mode=1: إيموجي فقط • mode=2: رابط جوجل فقط (يختاره منظّم الفعالية)."""
-    _EV_RETRY[uid] = (ev_id, retry_cb)
-    kb = InlineKeyboardBuilder()
-    if mode == 2 and google_enabled(ctx.db):
-        kb.button(text=t(lang, "btn_google"), url=google_url(uid, ev_id))
-        kb.adjust(1)
-        return await target.answer(t(lang, "captcha_g"), reply_markup=kb.as_markup())
-    choices = random.sample(EMOJIS, 6)
-    answer = random.choice(choices)
-    await ctx.db.run("UPDATE users SET captcha_answer=? WHERE user_id=?", answer, uid)
-    for e in choices:
-        kb.button(text=e, callback_data=f"ecap:{ev_id}:{e}")
-    kb.adjust(3)
-    await target.answer(t(lang, "captcha", e=answer), reply_markup=kb.as_markup())
+async def edit_screen(message, text, kb=None):
+    """يعدّل نفس الرسالة بدل إرسال جديدة؛ «لم تتغير» ليست خطأ."""
+    try:
+        await message.edit_text(text, reply_markup=kb)
+    except Exception as e:
+        if "not modified" not in str(e):
+            await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("ecap:"))
@@ -118,24 +116,30 @@ async def ecap(cb: CallbackQuery, bot: Bot):
     except ValueError:
         return await cb.answer()
     lang = user["lang"]
-    evrow = await db.one("SELECT kind FROM events WHERE id=?", ev_id)
-    per_ev = bool(evrow and evrow["kind"] == "votes")   # مسابقة الأصوات: تحقق مستقل لكل مسابقة
+    ev = await db.one("SELECT * FROM events WHERE id=?", ev_id)
+    if not ev:
+        return await cb.answer(t(lang, "ev_none"), show_alert=True)
+    roulette = ev["kind"] == "roulette"
+    per_ev = ev["kind"] == "votes"   # مسابقة الأصوات: تحقق مستقل لكل مسابقة
     done = await db.val("SELECT 1 FROM ev_verified WHERE event_id=? AND user_id=?", ev_id, uid) if per_ev else user["verified"]
-    if done:
-        return await cb.answer("✅")
-    if choice == user["captcha_answer"]:
+    if not done:
+        if choice != user["captcha_answer"]:
+            await cb.answer(t(lang, "captcha_bad"), show_alert=True)
+            if roulette:
+                return await edit_screen(cb.message, *await join_step(bot, uid, ev_id))
+            _, retry = _EV_RETRY.get(uid, (ev_id, f"ev:{ev_id}"))
+            fails = await check_user(bot, db, ev, uid)
+            return await edit_screen(cb.message, *await requirements_screen(uid, ev, fails, retry))
         await db.run("UPDATE users SET verified=1, captcha_answer=NULL WHERE user_id=?", uid)
         if per_ev:
             await db.run("INSERT OR IGNORE INTO ev_verified(event_id,user_id) VALUES(?,?)", ev_id, uid)
-        await cb.answer(t(lang, "captcha_ok"))
-        _, retry = _EV_RETRY.pop(uid, (ev_id, f"ev:{ev_id}"))
-        kb = InlineKeyboardBuilder()
-        kb.button(text=t(lang, "btn_continue"), callback_data=retry)
-        await cb.message.answer(t(lang, "captcha_ok"), reply_markup=kb.as_markup())
-    else:
-        await cb.answer(t(lang, "captcha_bad"), show_alert=True)
-        _, retry = _EV_RETRY.get(uid, (ev_id, f"ev:{ev_id}"))
-        await send_event_captcha(cb.message, uid, lang, ev_id, retry)
+    await cb.answer(t(lang, "captcha_ok"))
+    if roulette:
+        return await edit_screen(cb.message, *await join_step(bot, uid, ev_id))
+    _, retry = _EV_RETRY.pop(uid, (ev_id, f"ev:{ev_id}"))
+    kb = InlineKeyboardBuilder()
+    kb.button(text=t(lang, "btn_continue"), callback_data=retry)
+    await edit_screen(cb.message, t(lang, "captcha_ok"), kb.as_markup())
 
 
 @router.callback_query(F.data.startswith("cap:"))
@@ -227,11 +231,14 @@ async def wd_decide(cb: CallbackQuery, bot: Bot):
         pass
 
 
-async def route(target, uid, lang, payload):
+async def route(target, uid, lang, payload, bot):
     try:
         if payload.startswith("ev_"):
             parts = payload.split("_")
             eid = int(parts[1])
+            if is_join_payload(payload):
+                text, markup = await join_step(bot, uid, eid)
+                return await target.answer(text, reply_markup=markup)
             if len(parts) > 2 and parts[2].isdigit() and int(parts[2]) != uid:   # دعوة صديق = فرصة إضافية
                 await ctx.db.run("INSERT OR IGNORE INTO event_invites(event_id,user_id,inviter_id) VALUES(?,?,?)",
                                  eid, uid, int(parts[2]))
@@ -344,19 +351,20 @@ async def open_event(cb: CallbackQuery):
     await cb.answer()
 
 
-async def fails_screen(cb, ev, fails, retry_cb):
-    lang = await lang_of(cb.from_user.id)
-    lines, kb = [t(lang, "fail_title")], InlineKeyboardBuilder()
+async def requirements_screen(uid, ev, fails, retry_cb):
+    """رسالة واحدة تجمع كل الشروط الناقصة + رموز التحقق. يرجع (النص, الأزرار)."""
+    lang = await lang_of(uid)
+    lines, kb, captcha = [], InlineKeyboardBuilder(), False
     for code, data in fails:
         if code == "captcha":
-            lines.append(t(lang, "f_captcha"))
+            captcha = True
         elif code == "channel":
             lines.append(t(lang, "f_channel", title=esc(data.get("title") or "")))
             if data.get("url"):
                 kb.button(text=f"📢 {data.get('title') or ''}", url=data["url"])
         elif code == "premium":
             lines.append(t(lang, "f_premium"))
-            if ctx.is_admin(cb.from_user.id):
+            if ctx.is_admin(uid):
                 kb.button(text="👑 اعتماد بريميوم", callback_data=f"aprv:{ev['id']}:premium")
         elif code == "comment":
             lines.append(t(lang, "f_comment"))
@@ -364,15 +372,15 @@ async def fails_screen(cb, ev, fails, retry_cb):
                 kb.button(text="💬 علق هنا", url=ev["comment_url"])
             if (ev["comment_text"] == "confirm" or not ev["comment_chat"]) and await userbot.commenters(ev) is None:
                 kb.button(text="✅ علّقت", callback_data=f"cconf:{ev['id']}")
-            if ctx.is_admin(cb.from_user.id):
+            if ctx.is_admin(uid):
                 kb.button(text="👑 اعتماد تعليق", callback_data=f"aprv:{ev['id']}:comment")
         elif code == "botconfirm":
             lines.append(t(lang, "f_bot"))
             kb.button(text="🤖", url=data)
             kb.button(text=t(lang, "btn_confirm"), callback_data=f"conf:{ev['id']}")
         elif code == "voteconfirm":
-            lines.append("🗳 صوّت عبر رابط التعليق ثم اضغط «صوّتت».")
-            kb.button(text="🗳 افتح رابط التصويت", url=data)
+            lines.append("🗳 صوّت ثم اضغط «صوّتت»")
+            kb.button(text="🗳 رابط التصويت", url=data)
             kb.button(text="✅ صوّتت", callback_data=f"vconf:{ev['id']}")
         elif code == "username":
             lines.append(t(lang, "f_username"))
@@ -382,12 +390,79 @@ async def fails_screen(cb, ev, fails, retry_cb):
             lines.append("🚫 منظّم هذه الفعالية منعك من المشاركة.")
         elif code == "banned":
             lines.append(t(lang, "banned"))
-    kb.button(text=t(lang, "btn_retry"), callback_data=retry_cb)
     kb.adjust(2)
-    await cb.message.answer("\n".join(lines), reply_markup=kb.as_markup())
-    if any(code == "captcha" for code, _ in fails):
-        await send_event_captcha(cb.message, cb.from_user.id, lang, ev["id"], retry_cb, verify_mode(ctx.db, ev))
+    if lines:
+        lines.insert(0, t(lang, "fail_title"))
+
+    mode = verify_mode(ctx.db, ev) if captcha else 0
+    google = mode == 2 and google_enabled(ctx.db)
+    if google:
+        lines.append(t(lang, "captcha_g"))
+        kb.row(InlineKeyboardButton(text=t(lang, "btn_google"), url=google_url(uid, ev["id"])))
+    elif captcha:
+        choices = random.sample(EMOJIS, 6)
+        answer = random.choice(choices)
+        await ctx.db.run("UPDATE users SET captcha_answer=? WHERE user_id=?", answer, uid)
+        lines.append(t(lang, "captcha_ev", e=answer))
+        emojis = [InlineKeyboardButton(text=e, callback_data=f"ecap:{ev['id']}:{e}") for e in choices]
+        kb.row(*emojis[:3])
+        kb.row(*emojis[3:])
+    if captcha:
+        _EV_RETRY[uid] = (ev["id"], retry_cb)
+    # التحقق بالإيموجي وحده يكمل تلقائياً، فلا داعي لزر «تحقق»
+    if google or any(code != "captcha" for code, _ in fails):
+        kb.row(InlineKeyboardButton(text=t(lang, "btn_retry"), callback_data=retry_cb))
+    return "\n".join(lines), kb.as_markup()
+
+
+async def fails_screen(cb, ev, fails, retry_cb):
+    screen = await requirements_screen(cb.from_user.id, ev, fails, retry_cb)
+    old = getattr(cb.message, "text", None) or ""
+    if old.startswith(("⚠️", "🔐")):   # إعادة محاولة من نفس شاشة الشروط: نعدّلها
+        await edit_screen(cb.message, *screen)
+    else:
+        await cb.message.answer(screen[0], reply_markup=screen[1])
     await cb.answer()
+
+
+async def is_joined(ev_id, uid):
+    return bool(await ctx.db.val("SELECT 1 FROM participants WHERE event_id=? AND user_id=?", ev_id, uid))
+
+
+async def add_participant(bot, ev, uid):
+    """يسجل المشارك ويحدّث المنشور ويبلغ المنظّم. يرجع False إذا كان مسجلاً."""
+    db = ctx.db
+    n = await db.run("INSERT OR IGNORE INTO participants(event_id,user_id,joined_at) VALUES(?,?,?)",
+                     ev["id"], uid, now())
+    if n:
+        schedule_refresh(bot, db, ev["id"])
+        await notify_join(bot, db, ev, uid)
+        await check_join_goal(bot, db, ev["id"])
+    return bool(n)
+
+
+async def join_step(bot, uid, ev_id):
+    """الانضمام داخل البوت: ينضم مباشرة إن استوفى الشروط، وإلا يعرض الناقص. يرجع (النص, الأزرار)."""
+    db = ctx.db
+    lang = await lang_of(uid)
+    ev = await db.one("SELECT * FROM events WHERE id=?", ev_id)
+    if not ev or ev["kind"] != "roulette":
+        return t(lang, "ev_none"), None
+    if ev["status"] != "active" or ev["end_at"] <= now():
+        return t(lang, "ev_ended"), None
+    if await is_joined(ev_id, uid):
+        text = t(lang, "already")
+    else:
+        fails = await check_user(bot, db, ev, uid)
+        if fails:
+            return await requirements_screen(uid, ev, fails, f"join:{ev_id}")
+        await add_participant(bot, ev, uid)
+        text = t(lang, "joined")
+    if ev["invite_bonus"]:
+        _cnt, chances = await chances_of(db, ev, uid)
+        text += (f"\n\n🎟 كل صديق = فرصة إضافية (حتى {ev['invite_bonus']}) • فرصك: {chances}"
+                 f"\n🔗 {invite_link(ev_id, uid)}")
+    return text, None
 
 
 async def load_active(cb, ev_id):
@@ -402,64 +477,24 @@ async def load_active(cb, ev_id):
     return ev, lang
 
 
-@router.callback_query(F.data.startswith("join:"))
+@router.callback_query(F.data.startswith("join:") | F.data.startswith("joinok:"))
 async def join(cb: CallbackQuery, bot: Bot):
-    """يتأكد من الشروط ثم يسأل: هل تريد الانضمام؟ (الانضمام الفعلي عند التأكيد)."""
-    db = ctx.db
-    await db.touch_user(cb.from_user)
-    ev_id = int(cb.data[5:])
+    """زر الانضمام داخل البوت: ضغطة واحدة بدون رسالة تأكيد. (joinok للرسائل القديمة)"""
+    await ctx.db.touch_user(cb.from_user)
+    ev_id = int(cb.data.split(":")[1])
     ev, lang = await load_active(cb, ev_id)
     if not ev:
         return
     if ev["kind"] != "roulette":
         return await cb.answer("استخدم زر «شارك بقناتي».", show_alert=True)
-    fails = await check_user(bot, db, ev, cb.from_user.id)
-    if fails:
-        return await fails_screen(cb, ev, fails, cb.data)
-    if await db.val("SELECT 1 FROM participants WHERE event_id=? AND user_id=?", ev_id, cb.from_user.id):
-        return await cb.answer(t(lang, "already"), show_alert=True)
-    u = cb.from_user
-    name = f"@{u.username}" if u.username else (u.first_name or str(u.id))
-    kb = InlineKeyboardBuilder()
-    kb.button(text="✅ نعم، انضم", callback_data=f"joinok:{ev_id}")
-    kb.button(text="❌ لا", callback_data="joinno")
-    kb.adjust(2)
-    await cb.message.answer(f"🎡 هل تريد الانضمام إلى «{rich_html(ev['title'])}»؟\n\nسيتم تسجيلك باسم: <b>{esc(name)}</b>",
-                            reply_markup=kb.as_markup())
-    await cb.answer()
+    text, markup = await join_step(bot, cb.from_user.id, ev_id)
+    await cb.answer("⚠️ باقي شروط" if markup else None)
+    await edit_screen(cb.message, text, markup)
 
 
 @router.callback_query(F.data == "joinno")
 async def join_no(cb: CallbackQuery):
-    await cb.message.answer("تم الإلغاء، لم يتم تسجيلك.")
-    await cb.answer()
-
-
-@router.callback_query(F.data.startswith("joinok:"))
-async def join_ok(cb: CallbackQuery, bot: Bot):
-    db = ctx.db
-    await db.touch_user(cb.from_user)
-    ev_id = int(cb.data[7:])
-    ev, lang = await load_active(cb, ev_id)
-    if not ev:
-        return
-    if ev["kind"] != "roulette":
-        return await cb.answer("استخدم زر «شارك بقناتي».", show_alert=True)
-    fails = await check_user(bot, db, ev, cb.from_user.id)
-    if fails:
-        return await fails_screen(cb, ev, fails, cb.data)
-    n = await db.run("INSERT OR IGNORE INTO participants(event_id,user_id,joined_at) VALUES(?,?,?)",
-                     ev_id, cb.from_user.id, now())
-    await cb.answer(t(lang, "joined" if n else "already"), show_alert=True)
-    if n:
-        schedule_refresh(bot, db, ev_id)
-        await notify_join(bot, db, ev, cb.from_user.id)
-        await check_join_goal(bot, db, ev_id)
-    if ev["invite_bonus"]:
-        link = invite_link(ev_id, cb.from_user.id)
-        cnt, _ch = await chances_of(db, ev, cb.from_user.id)
-        await cb.message.answer(f"🎟 ارفع فرصك! كل صديق يشارك عبر رابطك يعطيك فرصة إضافية (حتى {ev['invite_bonus']}).\n"
-                                f"🔗 {link}\n\nفرصك الآن: {1 + min(cnt, ev['invite_bonus'])}")
+    await cb.answer("تم الإلغاء")
 
 
 def invite_link(ev_id, uid):
@@ -473,19 +508,52 @@ async def chances_of(db, ev, uid):
     return cnt, 1 + min(cnt, ev["invite_bonus"] or 0)
 
 
+def channel_alert(ev, uid, fails, lang):
+    """نص تنبيه إذا كانت كل النواقص تُحل بدون فتح البوت، وإلا None."""
+    lines = []
+    for code, data in fails:
+        if code == "channel" and data["chat_id"] == ev["channel_id"]:
+            lines.append("📢 اشترك بهذي القناة أولاً")
+        elif code == "premium" and not ctx.is_admin(uid):
+            lines.append(t(lang, "f_premium"))
+        elif code in ("username", "photo"):
+            lines.append(t(lang, "f_" + code))
+        elif code == "blocked":
+            return "🚫 منظّم هذه الفعالية منعك من المشاركة."
+        elif code == "banned":
+            return t(lang, "banned")
+        else:   # تحقق، قناة ثانية، تعليق، بوت، تصويت: تحتاج أزرار داخل البوت
+            return None
+    return "\n".join(lines) + "\nثم اضغط «انضم» مرة ثانية."
+
+
 @router.callback_query(F.data.startswith("chj:"))
 async def ch_join(cb: CallbackQuery, bot: Bot):
-    """زر «انضم» داخل القناة."""
+    """زر «انضم» داخل القناة: ينضم فوراً، ولا يفتح البوت إلا إذا بقي شرط يحتاجه."""
     db = ctx.db
-    await db.touch_user(cb.from_user)
+    await db.touch_user(cb.from_user, started=False)
     ev_id = int(cb.data[4:])
     ev, lang = await load_active(cb, ev_id)
     if not ev:
         return
+    uid = cb.from_user.id
     if ev["kind"] != "roulette":
         return await cb.answer("غير متاح.", show_alert=True)
-    # الانضمام يتم دائماً داخل البوت (تحقق/اشتراك ثم تأكيد الانضمام)
-    return await cb.answer(url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}")
+    if db.get("maintenance") == "1" and not ctx.is_admin(uid):
+        return await cb.answer(t(lang, "maint"), show_alert=True)
+    if await is_joined(ev_id, uid):
+        return await cb.answer(t(lang, "already"), show_alert=True)
+    fails = await check_user(bot, db, ev, uid)
+    if fails:
+        alert = channel_alert(ev, uid, fails, lang)
+        if alert:
+            return await cb.answer(alert[:200], show_alert=True)
+        return await cb.answer(url=f"https://t.me/{ctx.bot_username}?start=ev_{ev_id}_j")
+    added = await add_participant(bot, ev, uid)
+    text = t(lang, "joined" if added else "already")
+    if added and ev["invite_bonus"]:
+        text += "\n🎟 زِد فرصك من زر «شارك»."
+    await cb.answer(text, show_alert=True)
 
 
 @router.callback_query(F.data.startswith("chl:"))
@@ -533,8 +601,17 @@ async def show_share(target, uid, ev_id):
         reply_markup=kb.as_markup())
 
 
+async def after_confirm(cb, bot, ev_id, note):
+    """بعد تأكيد شرط: الروليت يُحدّث نفس الرسالة (وينضم إن اكتملت)، وغيره ينتظر «تحقق»."""
+    kind = await ctx.db.val("SELECT kind FROM events WHERE id=?", ev_id)
+    if kind != "roulette":
+        return await cb.answer(note)
+    await cb.answer("✅")
+    await edit_screen(cb.message, *await join_step(bot, cb.from_user.id, ev_id))
+
+
 @router.callback_query(F.data.startswith("aprv:"))
-async def admin_approve(cb: CallbackQuery):
+async def admin_approve(cb: CallbackQuery, bot: Bot):
     """المالك/المشرف يعتمد شرط بريميوم أو تعليق يدوياً لنفسه ثم يضغط «تحقق»."""
     if not ctx.is_admin(cb.from_user.id):
         return await cb.answer("🚫 للمالك والمشرفين فقط.", show_alert=True)
@@ -548,29 +625,29 @@ async def admin_approve(cb: CallbackQuery):
     await ctx.db.run("INSERT OR IGNORE INTO admin_overrides(event_id,user_id,code) VALUES(?,?,?)",
                      ev_id, cb.from_user.id, code)
     await audit(ctx.db, cb.from_user.id, "admin_approve", f"event={ev_id} code={code}")
-    await cb.answer("✅ تم الاعتماد، اضغط «تحقق».", show_alert=True)
+    await after_confirm(cb, bot, ev_id, "✅ تم الاعتماد، اضغط «تحقق».")
 
 
 @router.callback_query(F.data.startswith("cconf:"))
-async def cconf(cb: CallbackQuery):
+async def cconf(cb: CallbackQuery, bot: Bot):
     """تأكيد التعليق بالزر (عندما لا يكون البوت مشرفاً بمجموعة التعليق)."""
     await ctx.db.run("INSERT OR IGNORE INTO comment_hits(event_id,user_id) VALUES(?,?)",
                      int(cb.data[6:]), cb.from_user.id)
-    await cb.answer("✅ اضغط «تحقق» للمتابعة.")
+    await after_confirm(cb, bot, int(cb.data[6:]), "✅ اضغط «تحقق» للمتابعة.")
 
 
 @router.callback_query(F.data.startswith("vconf:"))
-async def vconf(cb: CallbackQuery):
+async def vconf(cb: CallbackQuery, bot: Bot):
     await ctx.db.run("INSERT OR IGNORE INTO vote_confirms(event_id,user_id) VALUES(?,?)",
                      int(cb.data[6:]), cb.from_user.id)
-    await cb.answer("✅ اضغط «تحقق» للمتابعة.")
+    await after_confirm(cb, bot, int(cb.data[6:]), "✅ اضغط «تحقق» للمتابعة.")
 
 
 @router.callback_query(F.data.startswith("conf:"))
-async def conf(cb: CallbackQuery):
+async def conf(cb: CallbackQuery, bot: Bot):
     ev_id = int(cb.data[5:])
     await ctx.db.run("INSERT OR IGNORE INTO confirms(event_id,user_id) VALUES(?,?)", ev_id, cb.from_user.id)
-    await cb.answer("✅", show_alert=False)
+    await after_confirm(cb, bot, ev_id, "✅")
 
 
 @router.callback_query(F.data.startswith("cand:"))
