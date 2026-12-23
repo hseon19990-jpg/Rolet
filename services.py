@@ -614,15 +614,43 @@ def schedule_refresh(bot, db, ev_id, delay=1.0):
 
 
 # ───────────── سحب من ألغى شرطاً بعد انضمامه ─────────────
+# سبب السحب بصيغة الغائب (لإشعار المتسابق الذي خُصم منه صوت)
+_VOTE_LOST_WHY = {"غادرت قناة إجبارية": "قد غادر القناة", "مسحت تعليقك": "قد مسح تعليقه"}
+
+
+async def notify_vote_lost(bot, db, ev, voter_id, cand_uid, reason):
+    """يبلغ المتسابق بخصم صوت منه، ومن صاحب الصوت، ولماذا."""
+    u = await db.one("SELECT first_name, username FROM users WHERE user_id=?", voter_id) or {}
+    name = esc(u.get("first_name") or u.get("username") or str(voter_id))
+    who = f'<a href="tg://user?id={voter_id}">{name}</a>'
+    if u.get("username"):
+        who += f" (@{esc(u['username'])})"
+    if reason == "blocked":   # المحظور لا يستطيع التصويت من جديد
+        why, tail = "منظّم المسابقة قام بحظره", ""
+    else:
+        why = _VOTE_LOST_WHY.get(reason, "لم يعد مستوفياً للشروط")
+        tail = "\n\n🔁 دعه يعيد الشرط ثم يصوّت لك من جديد."
+        why = f"هذا الشخص {why}"
+    votes = await db.val("SELECT COUNT(*) FROM votes v JOIN candidates c ON c.id=v.candidate_id "
+                         "WHERE c.event_id=? AND c.user_id=?", ev["id"], cand_uid)
+    await safe_send(bot, cand_uid,
+                    f"⚠️ <b>تم خصم صوت منك</b> في «{rich_html(ev['title'])}»\n\n"
+                    f"👤 {who}\n"
+                    f"السبب: {why}.\n"
+                    f"🗳 أصواتك الآن: {votes}{tail}")
+
+
 async def withdraw_user(bot, db, ev, uid, reason, notify=True):
     """يزيل المستخدم من فعالية نشطة (مشاركة/قنوات/ترشيح/أصوات) ويبلغه. يرجع True إذا أُزيل شيء."""
     my_posts = [r["post_mid"] for r in await db.all(
         "SELECT post_mid FROM candidates WHERE event_id=? AND user_id=?", ev["id"], uid)]
-    voted_for = [r["candidate_id"] for r in await db.all(
-        "SELECT candidate_id FROM votes WHERE event_id=? AND voter_id=?", ev["id"], uid)]
+    voted_for = []   # (رقم الترشيح، ايدي المتسابق) لمن صوّت لهم
 
     def fn(c):
         key = (ev["id"], uid)
+        voted_for.extend((r[0], r[1]) for r in c.execute(
+            "SELECT c.id, c.user_id FROM votes v JOIN candidates c ON c.id=v.candidate_id "
+            "WHERE v.event_id=? AND v.voter_id=?", key))
         c.execute("DELETE FROM ev_verified WHERE event_id=? AND user_id=?", key)
         n = c.execute("DELETE FROM participants WHERE event_id=? AND user_id=?", key).rowcount
         n += c.execute("DELETE FROM event_entries WHERE event_id=? AND user_id=?", key).rowcount
@@ -641,8 +669,10 @@ async def withdraw_user(bot, db, ev, uid, reason, notify=True):
                 await bot.delete_message(ev["channel_id"], mid)
             except Exception:
                 pass
-    for cid in voted_for:
+    for cid, cand_uid in voted_for:
         schedule_cand_refresh(bot, db, cid)
+        if cand_uid != uid:
+            await notify_vote_lost(bot, db, ev, uid, cand_uid, reason)
     schedule_refresh(bot, db, ev["id"])
     await audit(db, 0, "withdrawn", f"{ev['id']}:{uid}:{reason}")
     if notify:
