@@ -11,7 +11,7 @@ import ctx
 from richtext import pack, plain_text, rich_html
 from i18n import t
 from handlers_user import fails_screen
-from services import (SHARE_BTN, event_tickets, invited_counts, post_candidate, KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
+from services import (refresh_all_cand_posts, SHARE_BTN, event_tickets, invited_counts, post_candidate, KIND_ICON, KIND_LABEL, audit, check_user, ensure_channel_link, event_text, notify_join, now, post_markup, post_text, refresh_post, schedule_refresh, is_manual, check_join_goal,
                       promo_markup, promo_text, restore_entry, return_markup)
 from ui import channel_url, home_kb, is_channel_admin, resolve_channel, resolve_channel_loose, show
 
@@ -367,6 +367,9 @@ async def show_conditions(target, state, edit=None):
     kb = InlineKeyboardBuilder()
     kb.row(B(text=f"🔐 التحقق: {VERIFY_SHORT[_vm(d.get('verify', 1))]}", callback_data="c:ver"),
            B(text=f"👤 اليوزر: {'✅' if d.get('need_username') else '❌'}", callback_data="c:usr"))
+    if d["kind"] == "votes":
+        lines.append(f"🙈 أسماء المتسابقين: {'مخفية (المشترك رقم …)' if d.get('anon') else 'ظاهرة'}")
+        kb.row(B(text=f"🙈 إخفاء الأسماء: {'✅' if d.get('anon') else '❌'}", callback_data="c:anon"))
     kb.row(B(text=f"📺 قناة الفعالية: {'✅' if d.get('own', True) else '❌'}", callback_data="c:own"))
     chans = [B(text="📢 إضافة قناة", callback_data="c:chan")]
     if d.get("extra"):
@@ -394,6 +397,10 @@ async def cb_cond(cb: CallbackQuery, state: FSMContext, bot: Bot):
         return await show_conditions(cb.message, state)
     if act == "usr":
         await state.update_data(need_username=not d.get("need_username"))
+        await cb.answer("✅")
+        return await show_conditions(cb.message, state)
+    if act == "anon":
+        await state.update_data(anon=not d.get("anon"))
         await cb.answer("✅")
         return await show_conditions(cb.message, state)
     if act == "own":
@@ -643,6 +650,8 @@ async def publish_event(target, uid, state, bot):
         int(d.get("min_members", 0)), int(ctx.db.get("chroulette_max_channels")), d.get("comment_url"), d.get("vote_url"),
         (d.get("draw_mode") or "auto") if ctx.is_owner(uid) else "auto", int(d.get("approve", 0)), (int(d.get("goal", 0) or 0) if d["kind"] == "votes" else 0), (int(d.get("goal", 0) or 0) if d["kind"] != "votes" else 0),
         _vm(d.get("verify", 1)), d.get("custom_desc"), int(bool(d.get("need_username"))))
+    if d["kind"] == "votes" and d.get("anon"):
+        await db.run("UPDATE events SET anon=1 WHERE id=?", eid)
     if d.get("own", True) and d.get("channel"):   # قناة الفعالية إجبارية افتراضياً (المنظّم يقدر يشيلها)
         try:
             och = await bot.get_chat(d["channel"])
@@ -739,6 +748,8 @@ async def manage_view(cb, ev):
         kb.button(text="📢 القنوات", callback_data=f"evmc:{ev['id']}")
         kb.button(text="🤝 الصلاحيات", callback_data=f"evshr:{ev['id']}")
         kb.button(text="❌ إلغاء", callback_data=f"evcan:{ev['id']}")
+        if ev["kind"] == "votes":
+            kb.button(text=f"🙈 إخفاء الأسماء: {'✅' if ev['anon'] else '❌'}", callback_data=f"evanon:{ev['id']}")
         if ev["kind"] != "votes":
             kb.button(text=f"🔔 الإشعارات: {'✅' if ev['notify_owner'] else '❌'}", callback_data=f"evnote:{ev['id']}")
     kb.button(text="⬅️", callback_data="m:events")
@@ -757,6 +768,21 @@ async def ev_toggle_verify(cb: CallbackQuery, bot: Bot):
     ev = await ctx.db.one("SELECT * FROM events WHERE id=?", ev["id"])
     await refresh_post(bot, ctx.db, ev["id"], force=True)
     await manage_view(cb, ev)
+
+
+@router.callback_query(F.data.startswith("evanon:"))
+async def ev_toggle_anon(cb: CallbackQuery, bot: Bot):
+    ev = await owned_event(cb, int(cb.data[7:]))
+    if not ev:
+        return
+    if not await ctx.db.run("UPDATE events SET anon=1-COALESCE(anon,0) WHERE id=? AND status='active' AND kind='votes'",
+                            ev["id"]):
+        return await cb.answer("المسابقة منتهية.", show_alert=True)
+    await audit(ctx.db, cb.from_user.id, "event_anon_toggle", ev["id"])
+    ev = await ctx.db.one("SELECT * FROM events WHERE id=?", ev["id"])
+    await manage_view(cb, ev)
+    await refresh_post(bot, ctx.db, ev["id"], force=True)
+    await refresh_all_cand_posts(bot, ctx.db, ev["id"])
 
 
 @router.callback_query(F.data.startswith("evusr:"))

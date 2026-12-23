@@ -412,6 +412,17 @@ async def event_text(db, ev):
 
 
 # ───────────── منشور القناة: أسماء المتسابقين + تحديث ─────────────
+def cand_label(ev, c):
+    """الاسم الظاهر للناس: «المشترك رقم N» إن أخفى المنظّم الأسماء."""
+    return f"المشترك رقم {c['num']}" if ev["anon"] else c["name"]
+
+
+def cand_post_text(ev, c):
+    if ev["anon"]:
+        return f"🏆 <b>{cand_label(ev, c)}</b>"
+    return f"🏆 المتسابق: <b>{esc(c['name'])}</b>"
+
+
 _post_last = {}
 
 
@@ -432,11 +443,11 @@ async def post_text(db, ev):
     text += f"\n\n👥 <b>{'المتسابقون' if ev['kind'] == 'votes' else 'المنضمون'}: {n}</b>"
     if ev["kind"] == "votes":
         rows = await db.all(
-            "SELECT c.name, COUNT(v.voter_id) AS n FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
+            "SELECT c.name, c.num, COUNT(v.voter_id) AS n FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
             "WHERE c.approved=1 AND c.event_id=? GROUP BY c.id ORDER BY n DESC, c.created_at LIMIT 25", ev["id"])
         if rows:
             text += "\n\n🙋 <b>المتسابقون:</b>\n" + "\n".join(
-                f"{i}. {esc(r['name'])} — {r['n']} صوت" for i, r in enumerate(rows, 1))
+                f"{i}. {esc(cand_label(ev, r))} — {r['n']} صوت" for i, r in enumerate(rows, 1))
     return text
 
 
@@ -493,7 +504,7 @@ async def post_candidate(bot, db, ev, cid):
     c = await db.one("SELECT * FROM candidates WHERE id=?", cid)
     votes = await db.val("SELECT COUNT(*) FROM votes WHERE candidate_id=?", cid)
     try:
-        m = await bot.send_message(ev["channel_id"], f"🏆 المتسابق: <b>{esc(c['name'])}</b>",
+        m = await bot.send_message(ev["channel_id"], cand_post_text(ev, c),
                                    reply_markup=cand_markup(ev["id"], cid, votes))
     except Exception as e:
         log.info("post_candidate failed: %s", e)
@@ -814,7 +825,7 @@ async def finish_event(bot, db, event_id, manual=None):
         proof = "manual"
         if ev["kind"] == "votes":
             ranking = await db.all(
-                "SELECT c.user_id, c.name, COUNT(v.voter_id) AS votes FROM candidates c "
+                "SELECT c.user_id, c.name, c.num, COUNT(v.voter_id) AS votes FROM candidates c "
                 "LEFT JOIN votes v ON v.candidate_id=c.id WHERE c.approved=1 AND c.event_id=? GROUP BY c.id "
                 "ORDER BY votes DESC, c.created_at", event_id)
     elif ev["kind"] in ("roulette", "chroulette"):
@@ -835,7 +846,7 @@ async def finish_event(bot, db, event_id, manual=None):
         proof = f"{len(ids)}:{digest}:{seed}"
     else:
         ranking = await db.all(
-            "SELECT c.user_id, c.name, COUNT(v.voter_id) AS votes FROM candidates c "
+            "SELECT c.user_id, c.name, c.num, COUNT(v.voter_id) AS votes FROM candidates c "
             "LEFT JOIN votes v ON v.candidate_id=c.id WHERE c.approved=1 AND c.event_id=? GROUP BY c.id "
             "ORDER BY votes DESC, c.created_at", event_id)
         for r in ranking:
@@ -930,8 +941,12 @@ def result_text(ev, wrows, ranking, rerolled=False):
         lines.append(f"🎁 الجائزة: {rich_html(ev['prize'])}")
     if ev["kind"] == "votes" and ranking:
         lines.append("\n📊 الترتيب:")
+        won = {w["user_id"] for w in wrows}   # اسم الفائز فقط ينكشف
         for i, r in enumerate(ranking[:10], 1):
-            lines.append(f"{i}. {esc(r['name'])} — {r['votes']} صوت")
+            name = r["name"] if r["user_id"] in won else cand_label(ev, r)
+            if ev["anon"] and r["user_id"] in won:
+                name = f"{cand_label(ev, r)}: {r['name']}"
+            lines.append(f"{i}. {esc(name)} — {r['votes']} صوت")
     if wrows:
         lines.append("\n🏆 " + ("الفائز:" if len(wrows) == 1 else "الفائزون:"))
         lines += [f"{i}. {winner_link(w)}" for i, w in enumerate(wrows, 1)]
@@ -976,7 +991,7 @@ async def reroll_winner(bot, db, ev_id, old_uid):
         ranking = []
         if ev["kind"] == "votes":   # التالي بالترتيب حسب الأصوات
             ranking = await db.all(
-                "SELECT c.user_id, c.name, COUNT(v.voter_id) AS votes FROM candidates c "
+                "SELECT c.user_id, c.name, c.num, COUNT(v.voter_id) AS votes FROM candidates c "
                 "LEFT JOIN votes v ON v.candidate_id=c.id WHERE c.approved=1 AND c.event_id=? GROUP BY c.id "
                 "ORDER BY votes DESC, c.created_at", ev_id)
             order = [r["user_id"] for r in ranking if r["votes"] > 0]
@@ -1018,6 +1033,45 @@ async def check_spike(bot, db, ev, cand_id):
         for uid in {ev["owner_id"]} | set(OWNER_IDS):
             await safe_send(bot, uid, f"🚨 نشاط تصويت مشبوه في الفعالية #{ev['id']}: "
                                       f"{esc(name or '')} حصل على {n} صوت خلال دقيقة. راجع الأصوات.")
+
+
+# ───────────── تحديث منشورات المتسابقين وإعادة نشرها ─────────────
+async def refresh_all_cand_posts(bot, db, ev_id):
+    """بعد تغيير خيار إخفاء الأسماء: يعدّل نص كل منشورات المتسابقين."""
+    ev = await db.one("SELECT * FROM events WHERE id=?", ev_id)
+    for c in await db.all("SELECT c.*, (SELECT COUNT(*) FROM votes v WHERE v.candidate_id=c.id) AS votes "
+                          "FROM candidates c WHERE c.event_id=? AND c.post_mid>0", ev_id):
+        for attempt in range(3):
+            try:
+                await bot.edit_message_text(cand_post_text(ev, c), chat_id=ev["channel_id"], message_id=c["post_mid"],
+                                            reply_markup=cand_markup(ev_id, c["id"], c["votes"]))
+                break
+            except Exception as e:
+                wait = getattr(e, "retry_after", None)
+                if wait and attempt < 2:
+                    await _aio.sleep(min(int(wait) + 1, 30))
+                    continue
+                log.info("refresh_all_cand_posts: %s", e)
+                break
+        await _aio.sleep(0.1)
+
+
+async def repost_candidate(bot, db, ev, cid):
+    """ينشر منشور المتسابق من جديد بأسفل القناة ويحذف القديم. الأصوات تبقى. يرجع True عند النجاح."""
+    old = await db.val("SELECT post_mid FROM candidates WHERE id=?", cid)
+    if old == -1:
+        return False
+    await db.run("UPDATE candidates SET post_mid=NULL WHERE id=?", cid)
+    await post_candidate(bot, db, ev, cid)
+    if not await db.val("SELECT post_mid FROM candidates WHERE id=?", cid):
+        await db.run("UPDATE candidates SET post_mid=? WHERE id=?", old, cid)
+        return False
+    if old:
+        try:
+            await bot.delete_message(ev["channel_id"], old)
+        except Exception as e:
+            log.info("delete old cand post failed: %s", e)
+    return True
 
 
 # ───────────── المهام الدورية ─────────────
@@ -1128,7 +1182,7 @@ async def notify_vote(bot, db, ev, voter, cand_row):
     if ev["owner_id"] != cand_row["user_id"]:
         await safe_send(bot, ev["owner_id"],
                         f"🗳 تصويت جديد في «{title}» (#{ev['id']})\n👤 المصوّت: {link} • <code>{voter.id}</code>\n"
-                        f"🏆 لصالح: {esc(cand_row['name'])}\n🔢 أصواته الآن: {votes}")
+                        f"🏆 لصالح: {esc(cand_row['name'])}" + (f" ({cand_label(ev, cand_row)})" if ev["anon"] else "") + f"\n🔢 أصواته الآن: {votes}")
     await safe_send(bot, cand_row["user_id"], f"🗳 {link} صوّت لك في «{title}»!\n🔢 أصواتك الآن: {votes}")
 
 

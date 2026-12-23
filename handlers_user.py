@@ -17,7 +17,7 @@ import userbot
 from webcaptcha import google_url, google_enabled
 from config import OWNER_IDS
 from i18n import t
-from services import (SHARE_BTN, event_tickets, invited_counts, record_invite, notify_vote, post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
+from services import (cand_label, repost_candidate, SHARE_BTN, event_tickets, invited_counts, record_invite, notify_vote, post_candidate, schedule_cand_refresh, verify_mode, KIND_ICON, check_spike, check_user, clear_gate, event_text, gate_missing, mention, notify_join,
                       now, owner_links, refresh_post, schedule_refresh, owner_quality, record_referral, finish_event, check_join_goal, resolve_source, retention_sample, safe_send,
                       on_left_chat, winner_link, top_channels, create_payout, ensure_default_link, audit, points_balance, request_withdraw, decide_withdraw, withdraw_amounts)
 from ui import gate_screen, home_kb, menu_kb, show
@@ -309,13 +309,13 @@ async def show_event(target, lang, ev_id):
             kb.button(text=SHARE_BTN, callback_data=f"chs:{ev_id}")
     else:
         rows = await db.all(
-            "SELECT c.id,c.name,COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
+            "SELECT c.id,c.name,c.num,COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
             "WHERE c.approved=1 AND c.event_id=? GROUP BY c.id ORDER BY votes DESC, c.created_at LIMIT 15", ev_id)
         text += f"\n\n🙋 المتسابقون: {len(rows)}"
         if ev["status"] == "active":
             kb.button(text=t(lang, "btn_cand"), callback_data=f"cand:{ev_id}")
             for r in rows:
-                kb.button(text=f"🗳 {r['name']} • {r['votes']}", callback_data=f"vote:{ev_id}:{r['id']}")
+                kb.button(text=f"🗳 {cand_label(ev, r)} • {r['votes']}", callback_data=f"vote:{ev_id}:{r['id']}")
     if ev["status"] == "ended":
         ws = await db.all("SELECT u.user_id,u.first_name,u.username FROM winners w JOIN users u ON u.user_id=w.user_id "
                           "WHERE w.event_id=? ORDER BY w.place", ev_id)
@@ -330,15 +330,19 @@ async def show_event(target, lang, ev_id):
 
 
 async def show_candidate(target, lang, ev_id, cand_id):
+    ev = await ctx.db.one("SELECT * FROM events WHERE id=?", ev_id)
     c = await ctx.db.one("SELECT c.*, (SELECT COUNT(*) FROM votes v WHERE v.candidate_id=c.id) AS votes "
                          "FROM candidates c WHERE c.approved=1 AND c.id=? AND c.event_id=?", cand_id, ev_id)
     if not c:
         return await target.answer(t(lang, "ev_none"))
     kb = InlineKeyboardBuilder()
-    kb.button(text=f"🗳 {c['name']}", callback_data=f"vote:{ev_id}:{cand_id}")
+    label = cand_label(ev, c)
+    kb.button(text=f"🗳 {label}", callback_data=f"vote:{ev_id}:{cand_id}")
     kb.button(text="📋", callback_data=f"ev:{ev_id}")
     kb.adjust(2)
-    await target.answer(f"🏆 <b>{esc(c['name'])}</b>\n🗳 {c['votes']}", reply_markup=kb.as_markup())
+    if target.chat.id == c["user_id"] and ev["channel_id"]:
+        kb.button(text=REPOST_BTN, callback_data=f"rpq:{cand_id}")
+    await target.answer(f"🏆 <b>{esc(label)}</b>\n🗳 {c['votes']}", reply_markup=kb.as_markup())
 
 
 @router.callback_query(F.data.startswith("ev:") & ~F.data.startswith("ev:menu"))
@@ -675,9 +679,11 @@ async def cand(cb: CallbackQuery, bot: Bot, state: FSMContext):
     kb.button(text="✍️ باسم آخر", callback_data="cname:own")
     kb.button(text="❌ لا", callback_data="cname:no")
     kb.adjust(1)
+    shown = ("ستظهر في القناة برقم فقط (المشترك رقم …)، ولا ينكشف اسمك إلا إذا فزت.\n" if ev["anon"]
+             else f"سيظهر اسمك في القناة هكذا: <b>{esc(default)}</b>\n")
     await cb.message.answer(f"🙋 هل تريد الانضمام إلى مسابقة «{rich_html(ev['title'])}»؟\n\n"
-                            f"سيظهر اسمك في القناة هكذا: <b>{esc(default)}</b>\n"
-                            "بعد التأكيد ينشر البوت منشوراً باسمك في القناة ليصوّت لك الناس.",
+                            f"{shown}"
+                            "بعد التأكيد ينشر البوت منشوراً خاصاً بك في القناة ليصوّت لك الناس.",
                             reply_markup=kb.as_markup())
     await cb.answer()
 
@@ -747,6 +753,8 @@ async def finish_candidate(bot, msg, u, ev, lang, name, cb):
     kb = InlineKeyboardBuilder()
     kb.button(text="📊 ترتيبي", callback_data=f"myrank:{ev_id}")
     kb.button(text="📤 شارك رابطي", url="https://t.me/share/url?url=" + quote(link))
+    if ev["channel_id"]:
+        kb.button(text=REPOST_BTN, callback_data=f"rpq:{cid}")
     kb.adjust(2)
     await msg.answer(t(lang, "cand_ok", link=link), reply_markup=kb.as_markup())
     await post_candidate(bot, db, ev, cid)   # منشور باسمه في قناة المسابقة: ❤️ + نسخ الكود
@@ -783,7 +791,7 @@ async def vote(cb: CallbackQuery, bot: Bot):
                      ev["id"], uid, cand_row["id"], now())
     if not n:
         return await cb.answer(t(lang, "voted_before"), show_alert=True)
-    await cb.answer(t(lang, "voted", name=cand_row["name"]), show_alert=True)
+    await cb.answer(t(lang, "voted", name=cand_label(ev, cand_row)), show_alert=True)
     schedule_cand_refresh(bot, db, cand_row["id"])
     await notify_vote(bot, db, ev, cb.from_user, cand_row)   # لمالك المسابقة وللمتسابق
     await check_spike(bot, db, ev, cand_row["id"])
@@ -801,21 +809,23 @@ async def evstat(cb: CallbackQuery):
     ev_id = int(cb.data[7:])
     n = await db.val("SELECT COUNT(*) FROM candidates WHERE approved=1 AND event_id=?", ev_id) or 0
     total = await db.val("SELECT COUNT(*) FROM votes WHERE event_id=?", ev_id) or 0
+    ev = await db.one("SELECT * FROM events WHERE id=?", ev_id)
     rows = await db.all(
-        "SELECT c.name, COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
+        "SELECT c.name, c.num, COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
         "WHERE c.approved=1 AND c.event_id=? GROUP BY c.id ORDER BY votes DESC, c.created_at LIMIT 3", ev_id)
     txt = f"📊 المتسابقون: {n} • الأصوات: {total}\n" + "\n".join(
-        f"{i}. {r['name'][:20]} — {r['votes']}" for i, r in enumerate(rows, 1))
+        f"{i}. {cand_label(ev, r)[:20]} — {r['votes']}" for i, r in enumerate(rows, 1))
     await cb.answer(txt[:195], show_alert=True)
 
 
 @router.callback_query(F.data.startswith("rank:"))
 async def rank(cb: CallbackQuery):
     ev_id = int(cb.data[5:])
+    ev = await ctx.db.one("SELECT * FROM events WHERE id=?", ev_id)
     rows = await ctx.db.all(
-        "SELECT c.name, COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
+        "SELECT c.name, c.num, COUNT(v.voter_id) AS votes FROM candidates c LEFT JOIN votes v ON v.candidate_id=c.id "
         "WHERE c.approved=1 AND c.event_id=? GROUP BY c.id ORDER BY votes DESC, c.created_at LIMIT 5", ev_id)
-    txt = "\n".join(f"{i}. {r['name']} — {r['votes']}" for i, r in enumerate(rows, 1)) or "—"
+    txt = "\n".join(f"{i}. {cand_label(ev, r)} — {r['votes']}" for i, r in enumerate(rows, 1)) or "—"
     await cb.answer(txt[:190], show_alert=True)
 
 
@@ -1027,6 +1037,71 @@ async def gate_check(cb: CallbackQuery, bot: Bot):
         return await cb.answer(t(lang, "gate_no"), show_alert=True)
     await cb.answer("✅")
     await gate(cb.message, uid, bot)
+
+
+REPOST_BTN = "🔁 إعادة نشر تصويتي بالقناة"
+REPOST_GAP = 3600   # مدة الانتظار بين إعادتي نشر لنفس المتسابق
+
+
+@router.callback_query(F.data.regexp(r"^rpq:\d+$"))
+async def repost_ask(cb: CallbackQuery, bot: Bot):
+    """المتسابق يطلب إعادة نشر منشوره؛ لا يُنشر شيء قبل موافقة المنظّم."""
+    db = ctx.db
+    c = await db.one("SELECT * FROM candidates WHERE id=? AND approved=1", int(cb.data[4:]))
+    if not c or c["user_id"] != cb.from_user.id:
+        return await cb.answer("هذا الزر لصاحب المشاركة فقط.", show_alert=True)
+    ev = await db.one("SELECT * FROM events WHERE id=? AND status='active' AND end_at>?", c["event_id"], now())
+    if not ev or not ev["channel_id"]:
+        return await cb.answer("المسابقة انتهت.", show_alert=True)
+    if now() - (c["repost_at"] or 0) < REPOST_GAP:
+        return await cb.answer("أُعيد نشر تصويتك قبل قليل، حاول بعد ساعة.", show_alert=True)
+    if not await db.run("UPDATE candidates SET repost_req=? WHERE id=? AND COALESCE(repost_req,0)<?",
+                        now(), c["id"], now() - REPOST_GAP):
+        return await cb.answer("طلبك بانتظار موافقة المنظّم.", show_alert=True)
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ موافق", callback_data=f"rpd:ok:{c['id']}")
+    kb.button(text="❌ رفض", callback_data=f"rpd:no:{c['id']}")
+    targets = {ev["owner_id"]} | {r["user_id"] for r in
+                                  await db.all("SELECT user_id FROM event_managers WHERE event_id=?", ev["id"])}
+    label = f" ({cand_label(ev, c)})" if ev["anon"] else ""
+    sent = False
+    for tid in targets:
+        if await safe_send(bot, tid, f"🔁 طلب إعادة نشر تصويت في «{rich_html(ev['title'])}»\n"
+                                     f"المتسابق: {esc(c['name'])}{label}", reply_markup=kb.as_markup()):
+            sent = True
+    if not sent:
+        await db.run("UPDATE candidates SET repost_req=0 WHERE id=?", c["id"])
+        return await cb.answer("تعذر الوصول للمنظّم.", show_alert=True)
+    await cb.answer("✅ أُرسل طلبك للمنظّم.", show_alert=True)
+
+
+@router.callback_query(F.data.regexp(r"^rpd:(ok|no):\d+$"))
+async def repost_decide(cb: CallbackQuery, bot: Bot):
+    db = ctx.db
+    _, act, cid = cb.data.split(":")
+    c = await db.one("SELECT * FROM candidates WHERE id=?", int(cid))
+    ev = await db.one("SELECT * FROM events WHERE id=?", c["event_id"]) if c else None
+    if not ev:
+        return await cb.answer("المشاركة لم تعد موجودة.", show_alert=True)
+    uid = cb.from_user.id
+    if ev["owner_id"] != uid and not ctx.is_admin(uid) and not await db.one(
+            "SELECT 1 FROM event_managers WHERE event_id=? AND user_id=?", ev["id"], uid):
+        return await cb.answer("غير مسموح", show_alert=True)
+    if not await db.run("UPDATE candidates SET repost_req=0 WHERE id=? AND repost_req>0", c["id"]):
+        return await cb.answer("تم الرد على هذا الطلب مسبقاً.", show_alert=True)
+    title = rich_html(ev["title"])
+    if act == "no":
+        note, msg = "❌ تم الرفض", f"❌ لم يوافق المنظّم على إعادة نشر تصويتك في «{title}»."
+    elif ev["status"] != "active":
+        note, msg = "⌛ المسابقة انتهت", f"⌛ انتهت مسابقة «{title}»."
+    elif await repost_candidate(bot, db, ev, c["id"]):
+        await db.run("UPDATE candidates SET repost_at=? WHERE id=?", now(), c["id"])
+        note, msg = "✅ تم النشر", f"✅ وافق المنظّم وأُعيد نشر تصويتك في «{title}»."
+    else:
+        note, msg = "⚠️ تعذر النشر، تأكد من صلاحيات البوت", f"⚠️ تعذرت إعادة نشر تصويتك في «{title}»."
+    await safe_send(bot, c["user_id"], msg)
+    await cb.message.edit_text(f"{cb.message.html_text}\n\n{note}")
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("myrank:"))

@@ -103,6 +103,24 @@ class DB:
                 self.conn.execute(stmt)
             except sqlite3.OperationalError:
                 pass
+        # الأسماء المخفية (المشترك رقم N) + طلبات إعادة نشر منشور المتسابق
+        for stmt in ("ALTER TABLE events ADD COLUMN anon INTEGER DEFAULT 0",
+                     "ALTER TABLE events ADD COLUMN cand_seq INTEGER DEFAULT 0",
+                     "ALTER TABLE candidates ADD COLUMN num INTEGER",
+                     "ALTER TABLE candidates ADD COLUMN repost_req INTEGER DEFAULT 0",
+                     "ALTER TABLE candidates ADD COLUMN repost_at INTEGER DEFAULT 0"):
+            try:
+                self.conn.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
+        self.conn.execute("UPDATE candidates SET num=(SELECT COUNT(*) FROM candidates x "
+                          "WHERE x.event_id=candidates.event_id AND x.id<=candidates.id) WHERE num IS NULL")
+        self.conn.execute("UPDATE events SET cand_seq=MAX(COALESCE(cand_seq,0), "
+                          "COALESCE((SELECT MAX(num) FROM candidates c WHERE c.event_id=events.id),0))")
+        self.conn.execute("CREATE TRIGGER IF NOT EXISTS tr_cand_num AFTER INSERT ON candidates BEGIN "
+                          "UPDATE events SET cand_seq=COALESCE(cand_seq,0)+1 WHERE id=NEW.event_id; "
+                          "UPDATE candidates SET num=COALESCE((SELECT cand_seq FROM events WHERE id=NEW.event_id),NEW.id) "
+                          "WHERE id=NEW.id; END")
         # فك الارتباط النهائي مع ستارت: تُعتمد كل الإحالات المعلّقة وتُحذف إعدادات الربط القديمة
         self.conn.execute("UPDATE users SET lang='ar' WHERE lang IS NOT 'ar'")
         self.conn.execute("UPDATE referrals SET strat_ok=1 WHERE strat_ok=0")
